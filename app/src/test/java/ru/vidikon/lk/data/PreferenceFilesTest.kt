@@ -1,0 +1,74 @@
+package ru.vidikon.lk.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * Запасная очистка хранилищ: после сбойной записи Android оставляет
+ * `name.xml.bak` и восстанавливает его при следующем запуске.
+ */
+class PreferenceFilesTest {
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun `removes main file together with its backup`() {
+        val directory = temporaryFolder.newFolder("shared_prefs")
+        File(directory, "vidikon_profiles.xml").writeText("main")
+        File(directory, "vidikon_profiles.xml.bak").writeText("backup")
+
+        assertTrue(deletePreferenceFiles(directory, "vidikon_profiles"))
+
+        assertEquals(emptyList<File>(), directory.listFiles()!!.toList())
+    }
+
+    @Test
+    fun `removes keyset file of older library versions`() {
+        val directory = temporaryFolder.newFolder("shared_prefs")
+        File(directory, "vidikon_security_preferences_keyset.xml").writeText("keys")
+
+        assertTrue(deletePreferenceFiles(directory, "vidikon_security"))
+
+        assertEquals(emptyList<File>(), directory.listFiles()!!.toList())
+    }
+
+    @Test
+    fun `keeps unrelated preference files`() {
+        val directory = temporaryFolder.newFolder("shared_prefs")
+        // Имена с общим началом, но другие хранилища: их трогать нельзя.
+        File(directory, "vidikon_profiles_extra.xml").writeText("other")
+        File(directory, "vidikon_wipe.xml").writeText("wipe")
+        File(directory, "vidikon_profiles.xml").writeText("main")
+
+        assertTrue(deletePreferenceFiles(directory, "vidikon_profiles"))
+
+        val names = directory.listFiles()!!.map { it.name }.sorted()
+        assertEquals(listOf("vidikon_profiles_extra.xml", "vidikon_wipe.xml"), names)
+    }
+
+    @Test
+    fun `missing directory means nothing left to delete`() {
+        val absent = File(temporaryFolder.root, "shared_prefs")
+
+        assertTrue(deletePreferenceFiles(absent, "vidikon_profiles"))
+    }
+
+    @Test
+    fun `recognises only files of the given store`() {
+        assertTrue(isPreferenceFile("vidikon_profiles.xml", "vidikon_profiles"))
+        assertTrue(isPreferenceFile("vidikon_profiles.xml.bak", "vidikon_profiles"))
+        assertTrue(
+            isPreferenceFile(
+                "vidikon_profiles_preferences_keyset.xml",
+                "vidikon_profiles",
+            ),
+        )
+        assertFalse(isPreferenceFile("vidikon_profiles_extra.xml", "vidikon_profiles"))
+        assertFalse(isPreferenceFile("vidikon_credentials.xml", "vidikon_profiles"))
+    }
+}

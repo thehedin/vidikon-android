@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!--
+      Toolchain and library versions are pinned deliberately: the app supports
+      Android 7.0 (minSdk 24), so updates must be checked against that baseline.
+      targetSdk 35 is the tested Android 15 target. Revisit these together, not
+      as part of a routine lint run.
+    -->
+    <issue id="OldTargetApi" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+</lint>

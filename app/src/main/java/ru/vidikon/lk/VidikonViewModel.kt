@@ -1,0 +1,1750 @@
+package ru.vidikon.lk
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import ru.vidikon.lk.data.AddProfileResult
+import ru.vidikon.lk.data.BalanceResponse
+import ru.vidikon.lk.data.CredentialStore
+import ru.vidikon.lk.data.Dashboard
+import ru.vidikon.lk.data.LoginResult
+import ru.vidikon.lk.data.NotificationStateStore
+import ru.vidikon.lk.data.PasswordChangeForm
+import ru.vidikon.lk.data.PasswordChangeRequiredException
+import ru.vidikon.lk.data.PasswordChangeResult
+import ru.vidikon.lk.data.Payment
+import ru.vidikon.lk.data.PaymentFormInfo
+import ru.vidikon.lk.data.PaymentsResponse
+import ru.vidikon.lk.data.Profile
+import ru.vidikon.lk.data.ProfileInfo
+import ru.vidikon.lk.data.ProfileRules
+import ru.vidikon.lk.data.ProfileState
+import ru.vidikon.lk.data.ProfileStore
+import ru.vidikon.lk.data.PromisedPaymentInfo
+import ru.vidikon.lk.data.SecurityStore
+import ru.vidikon.lk.data.ServiceAccount
+import ru.vidikon.lk.data.SessionExpiredException
+import ru.vidikon.lk.data.VidikonRepository
+import ru.vidikon.lk.data.VkPost
+import ru.vidikon.lk.data.VoluntaryBlockForm
+import ru.vidikon.lk.data.VoluntaryBlockPreview
+import ru.vidikon.lk.data.VoluntaryBlockResult
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+private fun formatDate(calendar: Calendar): String = String.format(
+    Locale.ROOT,
+    "%04d-%02d-%02d",
+    calendar.get(Calendar.YEAR),
+    calendar.get(Calendar.MONTH) + 1,
+    calendar.get(Calendar.DAY_OF_MONTH),
+)
+
+/**
+ * Дата в формате кабинета — ДД.ММ.ГГГГ. Она же показывается пользователю и уходит
+ * в POST как «Конец действия блокировки». Кабинет принимает даты в этом формате
+ * (так выглядит начало блокировки и подтверждение), а не ISO из прежней версии.
+ */
+fun voluntaryEndDate(startDate: String, durationDays: Int): String {
+    val date = runCatching { SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).parse(startDate) }.getOrNull()
+        ?: return ""
+    val calendar = Calendar.getInstance()
+    calendar.time = date
+    calendar.add(Calendar.DAY_OF_MONTH, durationDays)
+    return SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).format(calendar.time)
+}
+
+fun voluntaryStartDate(millis: Long): String =
+    SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        .format(Date(millis))
+
+fun voluntaryStartDateMillis(date: String): Long? =
+    runCatching {
+        SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .parse(date)?.time
+    }.getOrNull()
+
+private fun defaultPeriod(): Pair<String, String> {
+    val calendar = Calendar.getInstance()
+    val to = formatDate(calendar)
+    calendar.add(Calendar.MONTH, -3)
+    return formatDate(calendar) to to
+}
+
+data class UiState(
+    val loading: Boolean = false,
+    val message: String? = null,
+    val token: String? = null,
+    val balance: BalanceResponse? = null,
+    val accounts: List<ServiceAccount> = emptyList(),
+    val payments: List<Payment> = emptyList(),
+    val promisedPayments: List<Payment> = emptyList(),
+    val profile: ProfileInfo? = null,
+    val vkPosts: List<VkPost> = emptyList(),
+    /** Первая попытка загрузки новостей завершилась (успешно или с ошибкой). */
+    val vkLoaded: Boolean = false,
+    val pendingToken: String? = null,
+    val passwordChangeForm: PasswordChangeForm? = null,
+    val periodFrom: String = defaultPeriod().first,
+    val periodTo: String = defaultPeriod().second,
+    val paymentForm: PaymentFormInfo? = null,
+    val paymentSuggestedSum: String? = null,
+    val promisedInfo: PromisedPaymentInfo? = null,
+    val paymentBusy: Boolean = false,
+    val paymentMessage: String? = null,
+    /** true — paymentMessage подтверждает успешное действие; в UI он не красный. */
+    val paymentMessageSuccess: Boolean = false,
+    val passwordChangeBusy: Boolean = false,
+    val passwordChangeMessage: String? = null,
+    /** Логин и пароль текущей сессии. Нужны для проверки поля «Текущий пароль» и повторного входа после смены. */
+    val sessionLogin: String? = null,
+    val sessionPassword: String? = null,
+    val successMessage: String? = null,
+    val voluntaryForm: VoluntaryBlockForm? = null,
+    val voluntaryPreview: VoluntaryBlockPreview? = null,
+    val voluntaryBusy: Boolean = false,
+    val voluntaryMessage: String? = null,
+    val voluntaryCompleted: Boolean = false,
+    /** Сохранённые абоненты. Пароли здесь только для внутреннего использования. */
+    val savedProfiles: List<Profile> = emptyList(),
+    val activeProfileId: String? = null,
+    val profileBusy: Boolean = false,
+    val profileMessage: String? = null,
+    /** Список профилей прочитан из хранилища хотя бы раз (cold start завершён). */
+    val profilesLoaded: Boolean = false,
+    /** Прерванный в прошлый раз выход доведён до конца: PIN мог быть снят. */
+    val wipeRecovered: Boolean = false,
+    /**
+     * Полный выход начат, но очистка не завершена. Пока маркер WipeState на
+     * диске, вход запрещён: следующий холодный старт доведёт очистку до конца
+     * и стёр бы только что сохранённый профиль.
+     */
+    val wipePending: Boolean = false,
+) {
+    val activeProfile: Profile?
+        get() = savedProfiles.firstOrNull { it.id == activeProfileId }
+}
+
+class VidikonViewModel(application: Application) : AndroidViewModel(application) {
+    private val profileStore = ProfileStore(application)
+    private val credentialStore = CredentialStore(application)
+    private val securityStore = SecurityStore(application)
+    private var repository = VidikonRepository()
+    private var sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var vkPostsJob: Job? = null
+    private var wipeJob: Job? = null
+    /** Активная денежная операция: «Назад» не должен обнулять её busy. */
+    private var paymentJob: Job? = null
+    /** Активная операция добровольной блокировки. */
+    private var voluntaryJob: Job? = null
+
+    /** Номер последней загрузки: ответ старого периода не должен затирать новый. */
+    private var loadGeneration = 0
+
+    /** Сессия, которую нельзя терять при принудительной смене пароля. */
+    private var sessionBackup: SessionBackup? = null
+
+    @Volatile
+    private var initialized = false
+
+    var uiState by mutableStateOf(UiState())
+        private set
+
+    /**
+     * Холодный старт: чтение профилей и автовход идут на фоновом потоке.
+     * Инициализация EncryptedSharedPreferences и обращение к Keystore на
+     * главном потоке дают заметный jank на слабых устройствах.
+     */
+    fun initialize() {
+        if (initialized) return
+        initialized = true
+        viewModelScope.launch {
+            val startup = withContext(Dispatchers.IO) { loadStartupState() }
+            // Состояние UI меняем только на главном потоке: запись прямо из
+            // IO-потока гоняла бы с изменениями из главного.
+            val saved = startup.profiles
+            if (saved == null) {
+                uiState = uiState.copy(
+                    wipePending = true,
+                    message = "Не удалось полностью удалить данные. Перезапустите приложение.",
+                    profilesLoaded = true,
+                )
+                return@launch
+            }
+            uiState = uiState.copy(
+                savedProfiles = saved.profiles,
+                activeProfileId = saved.activeId,
+                profilesLoaded = true,
+                wipeRecovered = startup.wipeRecovered,
+            )
+            // Расписание фоновых проверок — только при наличии абонентов:
+            // после полного выхода часовые проверки и новости ВК продолжаться
+            // не должны. Политика KEEP не сбрасывает таймер при каждом старте.
+            if (saved.profiles.isNotEmpty()) {
+                VidikonSyncWorker.schedule(getApplication())
+            }
+            val active = saved.active
+            // Пользователь мог начать ручной вход, пока читались профили:
+            // тогда автовход не должен подменять его попытку.
+            if (active != null &&
+                uiState.token == null &&
+                uiState.pendingToken == null &&
+                !uiState.loading &&
+                !uiState.profileBusy
+            ) {
+                login(active.login, active.password)
+            }
+        }
+    }
+
+    /** Результат холодного старта: прочитанные профили либо неснятый маркер wipe. */
+    private data class StartupState(val profiles: ProfileState?, val wipeRecovered: Boolean = false)
+
+    /**
+     * Читает сохранённые абоненты. Только фоновый поток: инициализация
+     * EncryptedSharedPreferences и обращение к Keystore на главном потоке
+     * дают заметный jank на слабых устройствах.
+     *
+     * [StartupState.profiles] null — прерванный выход не удалось довести до
+     * конца и маркер WipeState остался; читать профили и автовходиться нельзя.
+     */
+    private fun loadStartupState(): StartupState {
+        if (WipeState.isPending(getApplication())) {
+            // Прошлый выход прервался. Сначала доводим очистку, иначе
+            // migrateLegacyProfile() воскресит удалённый профиль из
+            // оставшегося legacy-пароля и выполнит автовход.
+            val wiped = runCatching { clearStoredData() }.getOrDefault(false)
+            // Уведомления снимаются внутри clearStoredData() до снятия маркера:
+            // иначе in-flight worker мог бы показать уведомление уже
+            // очищенного абонента.
+            if (!wiped || !WipeState.clear(getApplication())) {
+                // Маркер не снялся: следующий старт повторит очистку.
+                return StartupState(profiles = null)
+            }
+            return StartupState(loadProfiles(), wipeRecovered = true)
+        }
+        return StartupState(loadProfiles())
+    }
+
+    private fun loadProfiles(): ProfileState {
+        migrateLegacyProfile()
+        return profileStore.state()
+    }
+
+    /** Вход с экрана логина: после успеха профиль сохраняется или обновляется. */
+    fun login(login: String, password: String) {
+        // Повторный тап не должен стартовать второй вход параллельно с первым
+        // или со сменой профиля: перезапуск scope отменил бы чужую операцию.
+        if (uiState.loading || uiState.profileBusy) return
+        if (uiState.wipePending) {
+            // Незавершённый выход: новый профиль сохранился бы поверх очистки
+            // и исчез при следующем старте.
+            uiState = uiState.copy(
+                message = "Данные ещё удаляются. Дождитесь окончания удаления " +
+                    "или перезапустите приложение.",
+            )
+            return
+        }
+        sessionScope.launch {
+            uiState = uiState.copy(
+                loading = true,
+                message = null,
+                successMessage = null,
+                profileMessage = null,
+            )
+            try {
+                when (val result = repository.login(login, password)) {
+                    is LoginResult.Success -> {
+                        val saved = withContext(Dispatchers.IO) {
+                            saveProfileAfterLogin(login, password)
+                        }
+                        if (saved.activeFor(login) == null) {
+                            // Вход выполнен, но профиль не сохранился (лимит или
+                            // сбой записи). Привязывать эту сессию к старому
+                            // активному профилю нельзя — отменяем вход.
+                            repository.logout()
+                            repository = VidikonRepository()
+                            val limit = saved.profiles.size >= ProfileRules.MAX_PROFILES
+                            uiState = uiState.copy(
+                                loading = false,
+                                message = if (limit) {
+                                    "Можно сохранить не больше " +
+                                        "${ProfileRules.MAX_PROFILES} профилей. Вход не выполнен."
+                                } else {
+                                    "Не удалось сохранить профиль. Вход не выполнен."
+                                },
+                            )
+                            return@launch
+                        }
+                        applySessionSuccess(login, password, result, saved)
+                    }
+
+                    is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
+                        loading = false,
+                        sessionLogin = login,
+                        sessionPassword = password,
+                        pendingToken = result.pendingToken,
+                        passwordChangeForm = result.form,
+                        message = result.form?.requirements,
+                    )
+
+                    is LoginResult.Failure -> uiState = uiState.copy(
+                        loading = false,
+                        message = result.message,
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                // Нет сети, таймаут или неожиданный ответ кабинета: показываем причину,
+                // а не роняем приложение.
+                uiState = uiState.copy(
+                    loading = false,
+                    message = exception.message ?: "Не удалось подключиться к кабинету",
+                )
+            }
+        }
+    }
+
+    /** Автовход в активный профиль выполняется из [initialize] на фоне. */
+
+    fun changePassword(newPassword: String, confirm: String) {
+        // Смена пароля — необратимое действие: повторный тап не должен отправить
+        // второй запрос с тем же токеном, пока первый ещё выполняется.
+        if (uiState.loading) return
+        val pending = uiState.pendingToken
+        // Пароль, под которым только что выполнен вход, известен приложению —
+        // пользователю не нужно вводить его повторно.
+        val current = uiState.sessionPassword.orEmpty()
+        if (pending.isNullOrBlank() || current.isBlank()) {
+            uiState = uiState.copy(message = "Нет активной сессии смены пароля")
+            return
+        }
+        sessionScope.launch {
+            uiState = uiState.copy(loading = true, message = null)
+            try {
+                when (val result = repository.changePassword(pending, current, newPassword, confirm)) {
+                    is LoginResult.Success -> {
+                        val loginName = uiState.sessionLogin.orEmpty()
+                        val saved = withContext(Dispatchers.IO) {
+                            saveProfileAfterLogin(loginName, newPassword)
+                        }
+                        if (!applySessionSuccess(loginName, newPassword, result, saved)) {
+                            // Пароль на сайте уже новый, а профиль сохранить или
+                            // сделать активным не удалось. Сессия без профиля
+                            // не открывается: автовход после перезапуска всё равно
+                            // не сработал бы, а снимок ушёл бы вне профиля.
+                            loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
+                        }
+                    }
+
+                    is LoginResult.Failure -> {
+                        if (result.passwordChanged) {
+                            // Пароль на сайте уже новый, но автоматический вход
+                            // с ним не удался. Сохраняем новый пароль и
+                            // возвращаемся на экран входа: прежнюю сессию
+                            // кабинет уже разорвал.
+                            val loginName = uiState.sessionLogin.orEmpty()
+                            withContext(Dispatchers.IO) {
+                                saveProfileAfterLogin(loginName, newPassword)
+                            }
+                            loseSession(result.message)
+                        } else {
+                            uiState = uiState.copy(
+                                loading = false,
+                                message = result.message,
+                            )
+                        }
+                    }
+
+                    is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
+                        loading = false,
+                        pendingToken = result.pendingToken,
+                        passwordChangeForm = result.form,
+                    )
+                }
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    loading = false,
+                    message = exception.message ?: "Не удалось сменить пароль",
+                )
+            }
+        }
+    }
+
+    /**
+     * Отказ от принудительной смены пароля. Если открывался другой профиль,
+     * возвращаемся в прежнюю сессию. Иначе пробуем продолжить текущую сессию,
+     * а если кабинет снова привёл на смену — повторно логинимся стоковым
+     * паролем (как это делает сайт после закрытия страницы).
+     */
+    fun skipPasswordChange(login: String, password: String) {
+        // Повторное нажатие до завершения обработки не должно уходить в другую
+        // ветку: восстановление прежней сессии и новый вход одновременно
+        // работали бы с разными сессиями.
+        if (uiState.loading) return
+        // При добавлении/переключении профиля отказ от смены пароля просто
+        // возвращает в прежнюю сессию: она всё это время оставалась живой.
+        if (sessionBackup != null) {
+            // Флаг ставим синхронно: restorePreviousSession сразу обнуляет
+            // sessionBackup, и без него второй тап шёл бы в ветку нового входа.
+            uiState = uiState.copy(loading = true)
+            sessionScope.launch {
+                if (sessionBackup == null) {
+                    uiState = uiState.copy(loading = false)
+                    return@launch
+                }
+                restorePreviousSession()
+            }
+            return
+        }
+        if (login.isBlank() || password.isBlank()) {
+            uiState = uiState.copy(message = "Нет сохранённых данных для входа")
+            return
+        }
+        sessionScope.launch {
+            uiState = uiState.copy(loading = true, message = null)
+            try {
+                val continued = repository.continueWithCurrentPassword()
+                if (continued is LoginResult.Success) {
+                    val saved = withContext(Dispatchers.IO) {
+                        saveProfileAfterLogin(login, password)
+                    }
+                    applySessionSuccess(login, password, continued, saved)
+                    return@launch
+                }
+
+                when (val result = repository.login(login, password)) {
+                    is LoginResult.Success -> {
+                        val saved = withContext(Dispatchers.IO) {
+                            saveProfileAfterLogin(login, password)
+                        }
+                        applySessionSuccess(login, password, result, saved)
+                    }
+
+                    is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
+                        loading = false,
+                        pendingToken = result.pendingToken,
+                        passwordChangeForm = result.form,
+                        sessionLogin = login,
+                        sessionPassword = password,
+                        message = (continued as? LoginResult.Failure)?.message
+                            ?: "Кабинет снова запросил смену пароля",
+                    )
+
+                    is LoginResult.Failure -> uiState = uiState.copy(
+                        loading = false,
+                        message = result.message,
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    loading = false,
+                    message = exception.message ?: "Не удалось подключиться к кабинету",
+                )
+            }
+        }
+    }
+
+    fun openPasswordChange() {
+        if (isSessionBusy()) return
+        sessionScope.launch {
+            uiState = uiState.copy(
+                passwordChangeBusy = true,
+                passwordChangeMessage = null,
+                passwordChangeForm = null,
+            )
+            try {
+                val form = readSession { repository.passwordChangeForm() }
+                uiState = uiState.copy(passwordChangeBusy = false, passwordChangeForm = form)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    passwordChangeBusy = false,
+                    passwordChangeMessage = exception.message ?: "Не удалось загрузить форму смены пароля",
+                )
+            }
+        }
+    }
+
+    fun changePasswordInSession(
+        current: String,
+        newPassword: String,
+        confirm: String,
+        onChanged: (String) -> Unit,
+    ) {
+        // Как и в остальных изменяющих запросах, второй тап до перерисовки
+        // не должен отправить форму смены пароля повторно.
+        if (uiState.passwordChangeBusy) return
+        val form = uiState.passwordChangeForm
+        if (form == null) {
+            uiState = uiState.copy(passwordChangeMessage = "Форма смены пароля ещё не загружена")
+            return
+        }
+        sessionScope.launch {
+            uiState = uiState.copy(passwordChangeBusy = true, passwordChangeMessage = null)
+            try {
+                when (
+                    val result = repository.changePasswordInSession(
+                        form = form,
+                        currentPassword = current,
+                        newPassword = newPassword,
+                        confirmPassword = confirm,
+                        login = uiState.sessionLogin.orEmpty(),
+                    )
+                ) {
+                    is PasswordChangeResult.Changed -> {
+                        // Кабинет разорвал прежнюю сессию сразу после смены,
+                        // поэтому клиент уже вышел и вошёл заново новым паролем.
+                        // Сохраняем пароль в профиле и применяем новую сессию.
+                        val loginName = uiState.sessionLogin.orEmpty()
+                        val saved = withContext(Dispatchers.IO) {
+                            saveProfileAfterLogin(loginName, newPassword)
+                        }
+                        if (!applySessionSuccess(loginName, newPassword, result.session, saved)) {
+                            // Новый пароль уже действует, но профиль сохранить
+                            // или сделать активным не удалось. Сессия без
+                            // профиля оставила бы кабинет отвязанным от абонента.
+                            loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
+                            return@launch
+                        }
+                        // Главная сцена уже на экране и сама данные не перечитает:
+                        // без этого история платежей и карточка профиля
+                        // оставались бы пустыми до смены периода.
+                        loadAll()
+                        uiState = uiState.copy(successMessage = "Пароль успешно изменен")
+                        onChanged(newPassword)
+                    }
+
+                    is PasswordChangeResult.Failure -> {
+                        if (result.passwordChanged) {
+                            // Пароль на сайте уже новый, но автоматический вход
+                            // не удался. Сохраняем пароль и показываем экран
+                            // входа вместо мёртвой сессии.
+                            val loginName = uiState.sessionLogin.orEmpty()
+                            withContext(Dispatchers.IO) {
+                                saveProfileAfterLogin(loginName, newPassword)
+                            }
+                            loseSession(result.message)
+                        } else {
+                            uiState = uiState.copy(
+                                passwordChangeBusy = false,
+                                passwordChangeMessage = result.message,
+                                // Если кабинет вернул форму заново, берём её
+                                // актуальный CSRF, чтобы повторная попытка
+                                // не упиралась в устаревший токен.
+                                passwordChangeForm = result.form ?: uiState.passwordChangeForm,
+                            )
+                        }
+                    }
+                }
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    passwordChangeBusy = false,
+                    passwordChangeMessage = exception.message ?: "Не удалось сменить пароль",
+                )
+            }
+        }
+    }
+
+    fun loadAll() {
+        // Новости ВК не зависят от кабинета: запускаем их сразу, чтобы вкладка
+        // не оставалась пустой, если запросы к кабинету временно не проходят.
+        startVkPostsLoop()
+        val from = uiState.periodFrom
+        val to = uiState.periodTo
+        val generation = ++loadGeneration
+        sessionScope.launch {
+            uiState = uiState.copy(loading = true, message = null)
+            try {
+                val data = readSession {
+                    val dashboard = repository.dashboard()
+                    val payments = repository.payments(from, to)
+                    val profile = repository.profile()
+                    Triple(dashboard, payments, profile)
+                }
+                if (generation != loadGeneration) return@launch
+                val (dashboard, payments, profile) = data
+                uiState = uiState.copy(
+                    loading = false,
+                    balance = dashboard.balance,
+                    accounts = dashboard.accounts,
+                    payments = payments.items,
+                    promisedPayments = payments.promised,
+                    profile = profile,
+                )
+                updateActiveSnapshot(dashboard, payments, profile)
+            } catch (exception: SessionExpiredException) {
+                if (generation == loadGeneration) {
+                    loseSession("Сессия истекла. Войдите в кабинет снова.")
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (generation == loadGeneration) {
+                    uiState = uiState.copy(
+                        loading = false,
+                        message = exception.message ?: "Не удалось загрузить данные кабинета",
+                    )
+                }
+            }
+        }
+    }
+
+    /** Меняет период истории и сразу обновляет список платежей. */
+    fun setPeriod(from: String, to: String) {
+        uiState = uiState.copy(periodFrom = from, periodTo = to)
+        val generation = ++loadGeneration
+        sessionScope.launch {
+            uiState = uiState.copy(loading = true)
+            try {
+                val result = readSession { repository.payments(from, to) }
+                if (generation != loadGeneration) return@launch
+                uiState = uiState.copy(
+                    loading = false,
+                    payments = result.items,
+                    promisedPayments = result.promised,
+                )
+            } catch (exception: SessionExpiredException) {
+                if (generation == loadGeneration) {
+                    loseSession("Сессия истекла. Войдите в кабинет снова.")
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (generation == loadGeneration) {
+                    uiState = uiState.copy(
+                        loading = false,
+                        message = exception.message ?: "Не удалось загрузить историю платежей",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openPaymentForm(suggestedSum: String? = null) {
+        // Во время смены/добавления профиля форму открывать нельзя: она
+        // загрузилась бы на ещё не сменившемся репозитории, а оплата после
+        // завершения переключения ушла бы уже другому абоненту.
+        if (isSessionBusy()) return
+        uiState = uiState.copy(
+            paymentForm = null,
+            paymentSuggestedSum = suggestedSum,
+            promisedInfo = null,
+            paymentMessage = null,
+            paymentMessageSuccess = false,
+            // Загрузка формы тоже занимает paymentBusy, чтобы повторный тап
+            // не запустил вторую форму и не подменил введённую сумму.
+            paymentBusy = true,
+        )
+        sessionScope.launch {
+            try {
+                val form = readSession { repository.paymentForm() }
+                uiState = uiState.copy(paymentForm = form, paymentBusy = false)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    paymentBusy = false,
+                    paymentMessage = exception.message ?: "Не удалось загрузить форму оплаты",
+                )
+            }
+        }.also { paymentJob = it }
+    }
+
+    fun openPromisedPayment() {
+        if (isSessionBusy()) return
+        uiState = uiState.copy(
+            paymentForm = null,
+            promisedInfo = null,
+            paymentMessage = null,
+            paymentMessageSuccess = false,
+            paymentBusy = true,
+        )
+        sessionScope.launch {
+            try {
+                val info = readSession { repository.promisedPayment() }
+                uiState = uiState.copy(promisedInfo = info, paymentBusy = false)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    paymentBusy = false,
+                    paymentMessage = exception.message ?: "Не удалось загрузить обещанный платёж",
+                )
+            }
+        }.also { paymentJob = it }
+    }
+
+    fun closePayment() {
+        // Отправка денег уже в полёте: «Назад» не должен обнулять busy, иначе
+        // экран открывается заново и платёж отправляется второй раз. Ответ
+        // дождётся сама корутина: она снимет busy или откроет шлюз.
+        if (paymentJob?.isActive == true) return
+        uiState = uiState.copy(
+            paymentForm = null,
+            promisedInfo = null,
+            paymentMessage = null,
+            paymentMessageSuccess = false,
+            paymentBusy = false,
+        )
+    }
+
+    fun openVoluntaryBlock() {
+        if (isSessionBusy()) return
+        // Форму перезапрашиваем при каждом открытии экрана: в кабинете могли
+        // появиться новые блокировки, а дата начала и число доступных блокировок
+        // могли измениться. Пока идёт обновление, показываем ранее загруженную.
+        uiState = uiState.copy(
+            voluntaryPreview = null,
+            voluntaryBusy = true,
+            voluntaryMessage = null,
+            voluntaryCompleted = false,
+        )
+        sessionScope.launch {
+            try {
+                val form = readSession { repository.voluntaryBlockForm() }
+                uiState = uiState.copy(voluntaryForm = form, voluntaryBusy = false)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    voluntaryBusy = false,
+                    voluntaryMessage = exception.message ?: "Не удалось загрузить добровольную блокировку",
+                )
+            }
+        }.also { voluntaryJob = it }
+    }
+
+    fun dismissVoluntaryPreview() {
+        uiState = uiState.copy(voluntaryPreview = null)
+    }
+
+    fun closeVoluntaryBlock() {
+        // Подтверждение блокировки уже в полёте: «Назад» не должен обнулять
+        // busy, иначе подтверждение можно отправить второй раз и израсходовать
+        // ещё одну доступную блокировку.
+        if (voluntaryJob?.isActive == true) return
+        uiState = uiState.copy(
+            voluntaryForm = null,
+            voluntaryPreview = null,
+            voluntaryBusy = false,
+            voluntaryMessage = null,
+            voluntaryCompleted = false,
+        )
+    }
+
+    fun submitVoluntaryBlock(startDate: String, endDate: String, duration: Int) {
+        if (uiState.voluntaryBusy) return
+        val form = uiState.voluntaryForm ?: return
+        sessionScope.launch {
+            uiState = uiState.copy(
+                voluntaryBusy = true,
+                voluntaryMessage = null,
+                // Новая попытка не должна выглядеть как уже успешная: иначе
+                // ошибка следующей попытки рисовалась бы зелёным цветом.
+                voluntaryCompleted = false,
+            )
+            try {
+                when (val result = repository.submitVoluntaryBlock(form, startDate, endDate, duration)) {
+                    is VoluntaryBlockResult.NeedConfirm ->
+                        uiState = uiState.copy(voluntaryPreview = result.preview, voluntaryBusy = false)
+                    is VoluntaryBlockResult.Success ->
+                        uiState = uiState.copy(
+                            voluntaryBusy = false,
+                            voluntaryCompleted = true,
+                            voluntaryMessage = result.message,
+                        )
+                    is VoluntaryBlockResult.Failure ->
+                        uiState = uiState.copy(voluntaryBusy = false, voluntaryMessage = result.message)
+                }
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    voluntaryBusy = false,
+                    voluntaryMessage = exception.message ?: "Не удалось назначить блокировку",
+                )
+            }
+        }.also { voluntaryJob = it }
+    }
+
+    fun confirmVoluntaryBlock() {
+        // Подтверждение создаёт реальную блокировку: второй запрос мог бы
+        // израсходовать ещё одну доступную блокировку.
+        if (uiState.voluntaryBusy) return
+        val preview = uiState.voluntaryPreview ?: return
+        sessionScope.launch {
+            uiState = uiState.copy(voluntaryBusy = true, voluntaryMessage = null)
+            try {
+                when (val result = repository.confirmVoluntaryBlock(preview)) {
+                    is VoluntaryBlockResult.NeedConfirm ->
+                        uiState = uiState.copy(voluntaryPreview = result.preview, voluntaryBusy = false)
+                    is VoluntaryBlockResult.Success -> {
+                        val refreshed = attemptOrNull { repository.voluntaryBlockForm() }
+                        uiState = uiState.copy(
+                            voluntaryBusy = false,
+                            voluntaryPreview = null,
+                            voluntaryForm = refreshed ?: uiState.voluntaryForm,
+                            voluntaryCompleted = true,
+                            voluntaryMessage = result.message,
+                        )
+                    }
+                    is VoluntaryBlockResult.Failure ->
+                        uiState = uiState.copy(voluntaryBusy = false, voluntaryMessage = result.message)
+                }
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    voluntaryBusy = false,
+                    voluntaryMessage = exception.message ?: "Не удалось подтвердить блокировку",
+                )
+            }
+        }.also { voluntaryJob = it }
+    }
+
+    fun submitPayment(sum: String, email: String, onGateway: (String) -> Unit) {
+        // Кнопка блокируется на время отправки, но повторный тап может прийти
+        // до перерисовки: не создаём вторую платёжную сессию.
+        if (uiState.paymentBusy) return
+        sessionScope.launch {
+            uiState = uiState.copy(
+                paymentBusy = true,
+                paymentMessage = null,
+                paymentMessageSuccess = false,
+            )
+            try {
+                val url = repository.submitPayment(sum, email)
+                uiState = uiState.copy(paymentBusy = false)
+                onGateway(url)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    paymentBusy = false,
+                    paymentMessage = exception.message ?: "Не удалось начать оплату",
+                )
+            }
+        }.also { paymentJob = it }
+    }
+
+    fun submitPromisedPayment(sum: String) {
+        // Обещанный платёж проводится сразу: повторный запрос недопустим.
+        if (uiState.paymentBusy) return
+        val info = uiState.promisedInfo
+        if (info == null) {
+            uiState = uiState.copy(paymentMessage = "Данные обещанного платежа не загружены")
+            return
+        }
+        sessionScope.launch {
+            uiState = uiState.copy(
+                paymentBusy = true,
+                paymentMessage = null,
+                paymentMessageSuccess = false,
+            )
+            try {
+                repository.submitPromisedPayment(info, sum)
+                // Платёж уже проведён: ошибка последующего обновления истории
+                // не должна выглядеть как неудачная оплата и провоцировать повтор.
+                uiState = uiState.copy(
+                    paymentBusy = false,
+                    paymentMessage = "Обещанный платеж успешно проведен",
+                    paymentMessageSuccess = true,
+                )
+                val result = attemptOrNull {
+                    repository.payments(uiState.periodFrom, uiState.periodTo)
+                }
+                if (result != null) {
+                    uiState = uiState.copy(
+                        payments = result.items,
+                        promisedPayments = result.promised,
+                    )
+                }
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    paymentBusy = false,
+                    paymentMessage = exception.message ?: "Не удалось провести обещанный платеж",
+                )
+            }
+        }.also { paymentJob = it }
+    }
+
+    // ---- Профили ---------------------------------------------------------
+
+    /** Переключение на сохранённый профиль. Ошибка оставляет текущую сессию. */
+    fun switchProfile(id: String): Boolean {
+        if (uiState.profileBusy) return false
+        if (isSessionBusy()) {
+            uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
+            return false
+        }
+        // Чтение зашифрованного хранилища — только в фоне, не на главном потоке.
+        uiState = uiState.copy(profileBusy = true, profileMessage = null)
+        viewModelScope.launch {
+            val state = withContext(Dispatchers.IO) { profileStore.load() }
+            if (state == null) {
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = "Не удалось прочитать сохранённые профили",
+                )
+                return@launch
+            }
+            val target = state.profiles.firstOrNull { it.id == id }
+            if (target == null) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
+            if (target.id == state.activeId && uiState.token != null) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
+            startProfileSession(target)
+        }
+        return true
+    }
+
+    /** Добавление профиля: вход временным клиентом, затем переключение на него. */
+    fun addProfile(login: String, password: String) {
+        if (uiState.profileBusy) return
+        if (isSessionBusy()) {
+            uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
+            return
+        }
+        val cleanLogin = login.trim()
+        if (cleanLogin.isEmpty() || password.isEmpty()) {
+            uiState = uiState.copy(profileMessage = "Введите логин и пароль")
+            return
+        }
+        uiState = uiState.copy(profileBusy = true, profileMessage = null)
+        viewModelScope.launch {
+            val state = withContext(Dispatchers.IO) { profileStore.load() }
+            if (state == null) {
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = "Не удалось прочитать сохранённые профили",
+                )
+                return@launch
+            }
+            val normalized = ProfileRules.normalizeLogin(cleanLogin)
+            val existing = state.profiles.firstOrNull {
+                ProfileRules.normalizeLogin(it.login) == normalized
+            }
+            if (existing == null && state.profiles.size >= ProfileRules.MAX_PROFILES) {
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = "Можно сохранить не больше " +
+                        "${ProfileRules.MAX_PROFILES} профилей",
+                )
+                return@launch
+            }
+            if (existing != null && existing.id == state.activeId &&
+                existing.password == password && uiState.token != null
+            ) {
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = "Этот профиль уже открыт",
+                )
+                return@launch
+            }
+            val temporary = Profile(
+                id = existing?.id ?: ProfileRules.newId(),
+                login = cleanLogin,
+                password = password,
+            )
+            startAddSession(temporary)
+        }
+    }
+
+    /**
+     * Удаление профиля. Удаление активного переключает на первый оставшийся,
+     * а удаление последнего полностью выходит из приложения.
+     */
+    fun removeProfile(id: String) {
+        if (uiState.profileBusy) return
+        if (isSessionBusy()) {
+            uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
+            return
+        }
+        // profileBusy здесь же сериализует параллельные удаления: два быстрых
+        // тапа не могут откатить список профилей устаревшим состоянием.
+        uiState = uiState.copy(profileBusy = true, message = null, profileMessage = null)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { profileStore.load() }
+            if (loaded == null) {
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = "Не удалось прочитать сохранённые профили",
+                )
+                return@launch
+            }
+            if (id != loaded.activeId) {
+                val state = withContext(Dispatchers.IO) { profileStore.remove(id) }
+                if (state == null || state.profiles.any { it.id == id }) {
+                    uiState = uiState.copy(
+                        profileBusy = false,
+                        profileMessage = "Не удалось удалить профиль",
+                    )
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    NotificationStateStore(getApplication()).clearProfile(id)
+                }
+                AppNotifications.cancelProfile(getApplication(), id)
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    savedProfiles = state.profiles,
+                    activeProfileId = state.activeId,
+                )
+                return@launch
+            }
+
+            // Удаляем активный профиль: старая сессия должна быть остановлена,
+            // чтобы её запросы не применились к новому абоненту.
+            restartSessionScope()
+            val state = withContext(Dispatchers.IO) { profileStore.remove(id) }
+            if (state == null || state.profiles.any { it.id == id }) {
+                // Запись не сохранилась — профиль остался, не выходим из него.
+                uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = "Не удалось удалить профиль",
+                )
+                return@launch
+            }
+            withContext(Dispatchers.IO) {
+                NotificationStateStore(getApplication()).clearProfile(id)
+            }
+            AppNotifications.cancelProfile(getApplication(), id)
+            val next = state.active
+            if (next == null) {
+                finishSignOut(successMessage = "Профиль удалён")
+                return@launch
+            }
+            when (val start = startSession(next)) {
+                is SessionStart.Ready -> {
+                    commitNewSession(next, start.repository, start.result)
+                    loadAll()
+                }
+                is SessionStart.NeedsPasswordChange ->
+                    openForcedPasswordChange(next, start, backup = null)
+                is SessionStart.Failed -> loseSession(
+                    "Не удалось войти в оставшийся профиль: ${start.message}",
+                )
+                is SessionStart.Crashed -> loseSession(
+                    "Не удалось войти в оставшийся профиль: ${start.message}",
+                )
+            }
+        }
+    }
+
+    private fun startProfileSession(target: Profile) {
+        // Текущая сессия остаётся живой, пока новый профиль не подтверждён:
+        // при отказе от смены пароля вернёмся в неё.
+        val backup = captureSessionBackup()
+        restartSessionScope()
+        sessionScope.launch {
+            uiState = uiState.copy(
+                profileBusy = true,
+                message = null,
+                profileMessage = null,
+                successMessage = null,
+            )
+            when (val start = startSession(target)) {
+                is SessionStart.Ready -> {
+                    commitNewSession(target, start.repository, start.result)
+                    loadAll()
+                }
+                is SessionStart.NeedsPasswordChange ->
+                    openForcedPasswordChange(target, start, backup)
+                is SessionStart.Failed -> uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = start.message,
+                )
+                is SessionStart.Crashed -> uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = start.message,
+                )
+            }
+        }
+    }
+
+    private fun startAddSession(temporary: Profile) {
+        val backup = captureSessionBackup()
+        restartSessionScope()
+        sessionScope.launch {
+            uiState = uiState.copy(
+                profileBusy = true,
+                message = null,
+                profileMessage = null,
+                successMessage = null,
+            )
+            when (val start = startSession(temporary)) {
+                is SessionStart.Ready -> {
+                    val saved = withContext(Dispatchers.IO) {
+                        saveProfileAfterLogin(temporary.login, temporary.password)
+                    }
+                    if (saved.activeFor(temporary.login) == null) {
+                        // Профиль не сохранился: временный клиент не подменяет
+                        // текущую сессию, иначе снимок ушёл бы чужому абоненту.
+                        start.repository.logout()
+                        val limit = saved.profiles.size >= ProfileRules.MAX_PROFILES
+                        uiState = uiState.copy(
+                            profileBusy = false,
+                            profileMessage = if (limit) {
+                                "Можно сохранить не больше " +
+                                    "${ProfileRules.MAX_PROFILES} профилей"
+                            } else {
+                                "Не удалось сохранить профиль"
+                            },
+                        )
+                        return@launch
+                    }
+                    adoptRepository(start.repository)
+                    applySessionSuccess(
+                        login = temporary.login,
+                        password = temporary.password,
+                        result = start.result,
+                        saved = saved,
+                    )
+                    loadAll()
+                }
+                is SessionStart.NeedsPasswordChange ->
+                    openForcedPasswordChange(temporary, start, backup)
+                is SessionStart.Failed -> uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = start.message,
+                )
+                is SessionStart.Crashed -> uiState = uiState.copy(
+                    profileBusy = false,
+                    profileMessage = start.message,
+                )
+            }
+        }
+    }
+
+    private fun captureSessionBackup(): SessionBackup? =
+        if (uiState.token != null) SessionBackup(repository, uiState) else null
+
+    /**
+     * Профиль добавлен или выбран, но кабинет требует сменить пароль.
+     * Временная сессия становится текущей; прежняя (если была) сохраняется,
+     * чтобы отказ от смены пароля не выбрасывал пользователя на экран входа.
+     */
+    private suspend fun openForcedPasswordChange(
+        target: Profile,
+        start: SessionStart.NeedsPasswordChange,
+        backup: SessionBackup?,
+    ) {
+        // Вход под этими данными уже прошёл: сохраняем профиль сразу, чтобы
+        // отказ от смены пароля или сбой смены не теряли абонента. При живой
+        // прежней сессии активный профиль не трогаем — он сменится после
+        // смены пароля или останется прежним при отказе.
+        withContext(Dispatchers.IO) {
+            saveProfileAfterLogin(
+                login = target.login,
+                password = target.password,
+                activate = backup == null,
+            )
+        }
+        val previous = repository
+        val staleBackup = sessionBackup
+        repository = start.repository
+        if (backup != null) {
+            // В цепочке переключений мог остаться старый backup — закрываем
+            // его, иначе cookie прежнего абонента останутся в памяти.
+            if (staleBackup !== backup) staleBackup?.repository?.logout()
+            sessionBackup = backup
+        } else {
+            // Прежней сессии нет (например, удалён активный профиль) —
+            // её клиент и старый backup больше не нужны.
+            staleBackup?.repository?.logout()
+            sessionBackup = null
+            previous.logout()
+        }
+        uiState = uiState.copy(
+            loading = false,
+            profileBusy = false,
+            token = null,
+            pendingToken = start.result.pendingToken,
+            passwordChangeForm = start.result.form,
+            passwordChangeMessage = null,
+            sessionLogin = target.login,
+            sessionPassword = target.password,
+            message = start.result.form?.requirements,
+            profileMessage = null,
+        )
+    }
+
+    /**
+     * Отказ от обязательной смены пароля при добавлении/переключении профиля.
+     * Закрываем временную сессию и возвращаем прежнюю без повторного входа.
+     */
+    private suspend fun restorePreviousSession() {
+        val backup = sessionBackup ?: return
+        sessionBackup = null
+        // Хранилище читаем и состояние применяем ДО перезапуска scope: сама
+        // корутина принадлежит sessionScope и будет отменена перезапуском.
+        val saved = withContext(Dispatchers.IO) { profileStore.state() }
+        repository.logout()
+        repository = backup.repository
+        uiState = backup.state.copy(
+            loading = false,
+            profileBusy = false,
+            pendingToken = null,
+            passwordChangeForm = null,
+            passwordChangeMessage = null,
+            successMessage = null,
+            message = "Вход в профиль отменён: требуется смена пароля",
+            savedProfiles = saved.profiles,
+            activeProfileId = saved.activeId,
+        )
+        restartSessionScope()
+    }
+
+    private suspend fun startSession(target: Profile): SessionStart {
+        val next = VidikonRepository()
+        return try {
+            when (val result = next.login(target.login, target.password)) {
+                is LoginResult.Success -> SessionStart.Ready(next, result)
+                is LoginResult.PasswordChangeRequired -> SessionStart.NeedsPasswordChange(next, result)
+                is LoginResult.Failure -> SessionStart.Failed(result.message)
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            SessionStart.Crashed(exception.message ?: "Не удалось подключиться к кабинету")
+        }
+    }
+
+    private suspend fun commitNewSession(
+        target: Profile,
+        next: VidikonRepository,
+        result: LoginResult.Success,
+    ) {
+        val saved = withContext(Dispatchers.IO) {
+            val current = profileStore.state()
+            if (current.profiles.any { it.id == target.id }) {
+                val updated = profileStore.updatePassword(target.id, target.password)
+                val active = profileStore.setActive(target.id)
+                if (updated == null || !active) {
+                    return@withContext current.copy(activeId = null)
+                }
+                profileStore.updateSnapshot(
+                    id = target.id,
+                    balance = result.balance?.balance,
+                    currency = result.balance?.currency,
+                )
+            }
+            profileStore.state()
+        }
+        if (saved.activeFor(target.login) == null) {
+            // Не подменяем текущую сессию, если активный профиль не записался.
+            next.logout()
+            uiState = uiState.copy(
+                profileBusy = false,
+                profileMessage = "Не удалось сохранить активный профиль",
+            )
+            return
+        }
+        adoptRepository(next)
+        applySessionSuccess(target.login, target.password, result, saved)
+    }
+
+    /** Заменяет клиент сессии, не оставляя cookie старого профиля в памяти. */
+    private fun adoptRepository(next: VidikonRepository) {
+        val previous = repository
+        repository = next
+        // Сессия новая: накопленная метка повторного входа больше не действует.
+        lastReauthAt = 0L
+        previous.logout()
+    }
+
+    /**
+     * Применяет подтверждённую сессию. Возвращает false, если в хранилище
+     * эта сессия не привязана к активному профилю: открывать кабинет в таком
+     * состоянии нельзя — автовход после перезапуска не сработал бы, а снимок
+     * данных ушёл бы вне профиля.
+     */
+    private fun applySessionSuccess(
+        login: String,
+        password: String,
+        result: LoginResult.Success,
+        saved: ProfileState,
+    ): Boolean {
+        if (saved.activeFor(login) == null) return false
+        // Новая сессия подтверждена — сохранённая прежняя больше не нужна.
+        sessionBackup?.repository?.logout()
+        sessionBackup = null
+        uiState = uiState.copy(
+            loading = false,
+            profileBusy = false,
+            // Профили уже прочитаны: например, для перехода из уведомления
+            // к абоненту после выхода и повторного входа без смерти процесса.
+            profilesLoaded = true,
+            token = result.token,
+            balance = result.balance,
+            accounts = result.accounts,
+            payments = emptyList(),
+            promisedPayments = emptyList(),
+            profile = null,
+            pendingToken = null,
+            passwordChangeForm = null,
+            passwordChangeMessage = null,
+            paymentForm = null,
+            paymentSuggestedSum = null,
+            promisedInfo = null,
+            paymentBusy = false,
+            paymentMessage = null,
+            paymentMessageSuccess = false,
+            voluntaryForm = null,
+            voluntaryPreview = null,
+            voluntaryBusy = false,
+            voluntaryMessage = null,
+            voluntaryCompleted = false,
+            passwordChangeBusy = false,
+            sessionLogin = login,
+            sessionPassword = password,
+            message = null,
+            successMessage = null,
+            profileMessage = null,
+            savedProfiles = saved.profiles,
+            activeProfileId = saved.activeId,
+        )
+        // После выхода работа могла быть отменена — возвращаем расписание.
+        viewModelScope.launch(Dispatchers.IO) {
+            VidikonSyncWorker.schedule(getApplication())
+        }
+        return true
+    }
+
+    /** Профиль, сохранённый под этим логином и действительно активный. */
+    private fun ProfileState.activeFor(login: String): Profile? {
+        val normalized = ProfileRules.normalizeLogin(login)
+        if (normalized.isEmpty()) return null
+        val profile = profiles.firstOrNull {
+            ProfileRules.normalizeLogin(it.login) == normalized
+        } ?: return null
+        return profile.takeIf { it.id == activeId }
+    }
+
+    /** Сохраняет успешный вход: новый профиль или обновление пароля существующего. */
+    private fun saveProfileAfterLogin(
+        login: String,
+        password: String,
+        activate: Boolean = true,
+    ): ProfileState {
+        val state = profileStore.state()
+        val normalized = ProfileRules.normalizeLogin(login)
+        val existing = state.profiles.firstOrNull {
+            ProfileRules.normalizeLogin(it.login) == normalized
+        }
+        val savedId: String? = if (existing != null) {
+            if (profileStore.updatePassword(existing.id, password) == null) null else existing.id
+        } else {
+            when (val added = profileStore.add(login, password)) {
+                is AddProfileResult.Added -> added.profile.id
+                is AddProfileResult.AlreadyExists ->
+                    if (profileStore.updatePassword(added.profile.id, password) == null) {
+                        null
+                    } else {
+                        added.profile.id
+                    }
+                else -> null
+            }
+        }
+        if (savedId == null) {
+            // Записать не удалось. При activate=true сбрасываем активный:
+            // сессия не должна считаться привязанной к несохранённому профилю.
+            return if (activate) state.copy(activeId = null) else state
+        }
+        if (activate && !profileStore.setActive(savedId)) {
+            return state.copy(activeId = null)
+        }
+        return profileStore.state()
+    }
+
+    /** Снимок данных активного профиля для списка и уведомлений. */
+    private suspend fun updateActiveSnapshot(
+        dashboard: Dashboard,
+        payments: PaymentsResponse,
+        profile: ProfileInfo,
+    ) {
+        val sessionLogin = uiState.sessionLogin.orEmpty()
+        if (sessionLogin.isBlank()) return
+        val activeId = withContext(Dispatchers.IO) {
+            val active = profileStore.state().active ?: return@withContext null
+            // Снимок пишем только в профиль текущей сессии: при неудачном
+            // сохранении активным в хранилище мог остаться другой абонент.
+            if (ProfileRules.normalizeLogin(active.login) !=
+                ProfileRules.normalizeLogin(sessionLogin)
+            ) {
+                return@withContext null
+            }
+            active.id
+        } ?: return
+        val connectionAddress = dashboard.accounts
+            .mapNotNull { it.address?.takeIf { value -> value.isNotBlank() } }
+            .firstOrNull()
+        val registrationAddress = listOfNotNull(
+            profile.address?.takeIf { it.isNotBlank() },
+            profile.addressDetail?.takeIf { it.isNotBlank() },
+        ).joinToString(", ").takeIf { it.isNotBlank() }
+        // Номер договора — это логин личного кабинета. Логин из vgroups
+        // (например, v_172.31.250.22:23) относится к услуге доступа и не
+        // должен попадать в профиль как договор.
+        val contract = payments.items
+            .mapNotNull { item ->
+                item.contract?.takeIf { value ->
+                    value.isNotBlank() && !value.startsWith("v_")
+                }
+            }
+            .firstOrNull()
+            ?: sessionLogin
+        val saved = withContext(Dispatchers.IO) {
+            profileStore.updateSnapshot(
+                id = activeId,
+                contract = contract,
+                address = connectionAddress ?: registrationAddress,
+                phone = profile.phone,
+                fio = profile.fio,
+                balance = dashboard.balance.balance,
+                currency = dashboard.balance.currency,
+            )
+            profileStore.state()
+        }
+        uiState = uiState.copy(
+            savedProfiles = saved.profiles,
+            activeProfileId = saved.activeId,
+        )
+    }
+
+    /** Только чтение: при истёкшей сессии один раз молча входим и повторяем. */
+    private suspend fun <T> readSession(block: suspend () -> T): T = try {
+        block()
+    } catch (exception: SessionExpiredException) {
+        reauthenticate()
+        block()
+    }
+
+    /** Сериализует повторные входы: параллельный login() стёр бы cookie первого. */
+    private val reauthMutex = Mutex()
+
+    /** Момент завершения последнего успешного повторного входа (0 — не было). */
+    @Volatile
+    private var lastReauthAt: Long = 0L
+
+    /**
+     * Повторный вход после истёкшей сессии. Отличаем подтверждённый отказ
+     * в учётных данных от сетевого сбоя: в первом случае сессию нужно
+     * завершить, во втором — показать сетевую ошибку и сохранить сессию.
+     */
+    private suspend fun reauthenticate() {
+        // Входим именно тайными данными текущей сессии. Активный профиль в
+        // хранилище мог уже смениться (например, удалением), и повторный вход
+        // под ним подменил бы абонента в открытом кабинете.
+        val login = uiState.sessionLogin
+        val password = uiState.sessionPassword
+        if (login.isNullOrBlank() || password.isNullOrBlank()) throw SessionExpiredException()
+        val enteredAt = System.currentTimeMillis()
+        reauthMutex.withLock {
+            // Пока корутина ждала mutex, другая могла уже восстановить сессию
+            // теми же данными: второй вход стёр бы её cookie посреди работы.
+            if (lastReauthAt > enteredAt) return
+            when (val result = repository.login(login, password)) {
+                is LoginResult.Success -> {
+                    lastReauthAt = System.currentTimeMillis()
+                }
+                is LoginResult.PasswordChangeRequired -> {
+                    lastReauthAt = 0L
+                    // Учётные данные верны, но кабинет требует смену пароля.
+                    // Не выдаём это за истёкшую сессию и не теряем cookie.
+                    uiState = uiState.copy(
+                        sessionLogin = login,
+                        sessionPassword = password,
+                        pendingToken = result.pendingToken,
+                        passwordChangeForm = result.form,
+                    )
+                    throw PasswordChangeRequiredException()
+                }
+                is LoginResult.Failure -> {
+                    lastReauthAt = 0L
+                    throw SessionExpiredException()
+                }
+            }
+        }
+    }
+
+    private fun isSessionBusy(): Boolean =
+        uiState.loading || uiState.passwordChangeBusy || uiState.paymentBusy ||
+            uiState.voluntaryBusy || uiState.profileBusy
+
+    private fun restartSessionScope() {
+        // Инвалидируем уже начатые загрузки, даже если они успели пережить
+        // отмену корутины в момент сетевого ответа.
+        loadGeneration++
+        // Корутины старого scope отменены и уже не снимут свои busy-флаги:
+        // например, вход, отменённый переключением профиля, навсегда оставлял
+        // loading=true, и экран входа висел до убийства процесса. profileBusy
+        // не трогаем: его выставляет вызывающий код для новой операции.
+        uiState = uiState.copy(
+            loading = false,
+            paymentBusy = false,
+            passwordChangeBusy = false,
+            voluntaryBusy = false,
+        )
+        val previous = sessionScope
+        sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        previous.cancel()
+    }
+
+    private fun migrateLegacyProfile() {
+        val legacy = credentialStore.load() ?: return
+        if (profileStore.state().profiles.isNotEmpty()) {
+            credentialStore.clear()
+            return
+        }
+        if (profileStore.migrateLegacy(legacy.first, legacy.second) != null) {
+            credentialStore.clear()
+        }
+    }
+
+    private data class SessionBackup(
+        val repository: VidikonRepository,
+        val state: UiState,
+    )
+
+    private sealed interface SessionStart {
+        data class Ready(
+            val repository: VidikonRepository,
+            val result: LoginResult.Success,
+        ) : SessionStart
+
+        data class NeedsPasswordChange(
+            val repository: VidikonRepository,
+            val result: LoginResult.PasswordChangeRequired,
+        ) : SessionStart
+
+        data class Failed(val message: String) : SessionStart
+        data class Crashed(val message: String) : SessionStart
+    }
+
+    private fun startVkPostsLoop() {
+        if (vkPostsJob?.isActive == true) return
+        vkPostsJob = viewModelScope.launch {
+            while (true) {
+                try {
+                    val posts = repository.vkPosts()
+                    if (posts.isNotEmpty()) uiState = uiState.copy(vkPosts = posts)
+                } catch (exception: CancellationException) {
+                    // Отмена цикла при выходе из кабинета — выходим сразу,
+                    // не дожидаясь следующей итерации.
+                    throw exception
+                } catch (exception: Exception) {
+                    // Соцсеть может временно отдавать заглушку — оставляем прошлые посты.
+                }
+                // Отличаем «ещё грузится» от «загрузилось, но пусто»: иначе
+                // пустая лента навсегда показывает «загружаются…».
+                uiState = uiState.copy(vkLoaded = true)
+                delay(VK_REFRESH_MS)
+            }
+        }
+    }
+
+    /** Полный выход: удаляет все профили, пароли и состояние уведомлений. */
+    fun logout(
+        message: String? = null,
+        successMessage: String? = null,
+        onFinished: (() -> Unit)? = null,
+    ) {
+        finishSignOut(message, successMessage, onFinished)
+    }
+
+    /** Экран входа после неудачного автовхода: профили и их снимки сохраняются. */
+    private suspend fun loseSession(message: String? = null) {
+        // Сначала читаем хранилище и сбрасываем состояние: перезапуск scope
+        // ниже отменяет ТЕКУЩУЮ корутину (она принадлежит sessionScope), и всё,
+        // что идёт после него, выполнено не будет.
+        val saved = withContext(Dispatchers.IO) { profileStore.state() }
+        uiState = UiState(
+            message = message,
+            savedProfiles = saved.profiles,
+            activeProfileId = saved.activeId,
+            profilesLoaded = true,
+        )
+        sessionBackup?.repository?.logout()
+        sessionBackup = null
+        vkPostsJob?.cancel()
+        vkPostsJob = null
+        repository.logout()
+        repository = VidikonRepository()
+        lastReauthAt = 0L
+        restartSessionScope()
+    }
+
+    private fun finishSignOut(
+        message: String? = null,
+        successMessage: String? = null,
+        onFinished: (() -> Unit)? = null,
+    ) {
+        if (wipeJob?.isActive == true) return
+        // Маркер пишем ДО разрушения сессии: выход нельзя терять при уничтожении
+        // ViewModel/процесса, а следующий холодный старт завершит wipe. Если
+        // маркер не записался, ничего ещё не изменилось — остаёмся в кабинете
+        // с сообщением об ошибке, а не с восстановленным «мёртвым» token.
+        if (!WipeState.markPending(getApplication())) {
+            uiState = uiState.copy(
+                message = "Не удалось начать удаление данных. Попробуйте ещё раз.",
+            )
+            return
+        }
+        sessionBackup?.repository?.logout()
+        sessionBackup = null
+        vkPostsJob?.cancel()
+        vkPostsJob = null
+        restartSessionScope()
+        repository.logout()
+        repository = VidikonRepository()
+        // Сразу отвязываем сессию от UI, но экран входа не показываем, пока
+        // хранилища не очищены: иначе можно успеть войти заново во время wipe.
+        // wipePending держит вход закрытым и вплоть до перезапуска, если
+        // очистка не удалась и маркер остался на диске.
+        uiState = uiState.copy(
+            loading = true,
+            wipePending = true,
+            token = null,
+            pendingToken = null,
+            passwordChangeForm = null,
+            savedProfiles = emptyList(),
+            activeProfileId = null,
+            message = message,
+            successMessage = successMessage,
+        )
+        wipeJob = viewModelScope.launch {
+            val wiped = withContext(Dispatchers.IO + NonCancellable) {
+                val cleared = runCatching { clearStoredData() }.getOrDefault(false)
+                // Уведомления снимаются внутри clearStoredData() до снятия
+                // маркера: пока маркер висит, in-flight worker не может
+                // показать уведомление абонента.
+                if (cleared && !WipeState.clear(getApplication())) {
+                    // Маркер не снялся: следующий старт повторит очистку
+                    // (данные уже пусты, повторная очистка безвредна).
+                    false
+                } else {
+                    cleared
+                }
+            }
+            uiState = UiState(
+                message = if (wiped) {
+                    message
+                } else {
+                    "Не удалось полностью удалить данные. Перезапустите приложение."
+                },
+                successMessage = successMessage.takeIf { wiped },
+                // Маркер остался на диске: вход закрыт, пока очистка не доведена
+                // до конца (следующий холодный старт сделает это сам).
+                wipePending = !wiped,
+            )
+            onFinished?.invoke()
+        }
+    }
+
+    /**
+     * Полное удаление данных в безопасном порядке: сначала профили/пароли/
+     * уведомления, PIN — последним. Если процесс умрёт или запись не удастся,
+     * приложение останется за PIN, а не откроет кабинет без защиты.
+     */
+    private fun clearStoredData(): Boolean {
+        // Сначала останавливаем фоновые проверки: иначе воркер может показать
+        // уведомление сразу после выхода.
+        VidikonSyncWorker.cancel(getApplication())
+        // Пароли удаляем раньше профилей: при обрыве процесса не должно
+        // остаться legacy-пароля, из которого migrateLegacyProfile() создаст
+        // профиль заново. PIN — последним, чтобы при сбое приложение осталось
+        // за блокировкой, а не открыло кабинет без защиты.
+        val credentials = credentialStore.clear()
+        val profiles = profileStore.clear()
+        // Состояние уведомлений стираем и снимаем уведомления под общим с
+        // воркером замком: пока идёт очистка, воркер не может показать
+        // уведомление или записать ключи уже удалённого абонента.
+        val notifications = synchronized(notificationStateLock) {
+            val cleared = NotificationStateStore(getApplication()).clear()
+            AppNotifications.cancelAll(getApplication())
+            cleared
+        }
+        if (!credentials || !profiles || !notifications) return false
+        if (!securityStore.clear()) return false
+        // Маркер WipeState снимает вызывающий код ПОСЛЕ отмены уведомлений:
+        // пока он висит, in-flight worker не покажет уведомление.
+        return true
+    }
+
+    fun clearSuccessMessage() {
+        if (uiState.successMessage != null) uiState = uiState.copy(successMessage = null)
+    }
+
+    /** Закрывает карточку ошибки на главном экране. */
+    fun clearMessage() {
+        if (uiState.message != null) uiState = uiState.copy(message = null)
+    }
+
+    /** Сбрасывает сообщение о профилях при закрытии экрана добавления. */
+    fun clearProfileMessage() {
+        if (uiState.profileMessage != null) uiState = uiState.copy(profileMessage = null)
+    }
+
+    override fun onCleared() {
+        sessionScope.cancel()
+        super.onCleared()
+    }
+
+    private companion object {
+        const val VK_REFRESH_MS = 15 * 60 * 1000L
+    }
+}

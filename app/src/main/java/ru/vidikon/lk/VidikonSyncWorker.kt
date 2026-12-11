@@ -1,0 +1,712 @@
+package ru.vidikon.lk
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import ru.vidikon.lk.data.CredentialStore
+import ru.vidikon.lk.data.Dashboard
+import ru.vidikon.lk.data.LEGACY_PROFILE_ID
+import ru.vidikon.lk.data.LoginResult
+import ru.vidikon.lk.data.NotificationStateStore
+import ru.vidikon.lk.data.NotificationPreferences
+import ru.vidikon.lk.data.Payment
+import ru.vidikon.lk.data.ProfileStore
+import ru.vidikon.lk.data.VidikonRepository
+import ru.vidikon.lk.data.VkPost
+import java.util.Calendar
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Раз в час входит в кабинет сохранёнными данными и сравнивает
+ * новости/баланс/платежи с последним увиденным состоянием.
+ */
+class VidikonSyncWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        // Каналы могли не создать, если воркер запустился до первого открытия
+        // приложения, или пользователь удалил их в настройках Android.
+        AppNotifications.createChannels(applicationContext)
+        // Полный выход уже начался: не трогаем кабинет и уведомления, чтобы
+        // не показать данные удаляемого абонента после очистки.
+        if (WipeState.isPending(applicationContext)) return@withContext Result.success()
+        val state = NotificationStateStore(applicationContext)
+        val preferences = state.preferences()
+
+        // Если уведомления отключены в системе или в приложении,
+        // проверки и сетевые запросы не нужны.
+        if (!NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) {
+            return@withContext Result.success()
+        }
+        if (!preferences.master) return@withContext Result.success()
+
+        // Сохранённых абонентов читаем до новостей: после полного выхода
+        // профилей нет, и воркер не должен показывать даже новости ВК.
+        // Выход мог начаться, пока создавались каналы и читались настройки.
+        if (WipeState.isPending(applicationContext)) return@withContext Result.success()
+        val profileStore = ProfileStore(applicationContext)
+        val profiles = profileStore.state().profiles
+        // Совместимость до миграции старой одиночной записи.
+        val legacy = if (profiles.isEmpty()) CredentialStore(applicationContext).load() else null
+        if (profiles.isEmpty() && legacy == null) return@withContext Result.success()
+
+        // Новости ВК публичные — проверяем их без входа в кабинет,
+        // но только если пользователь не выключил эту категорию.
+        if (preferences.news) {
+            attemptOrNull { VidikonRepository().vkPosts() }?.let { checkPost(state, it) }
+        }
+
+        // Если уведомления о балансе/платежах отключены, вход в кабинет не нужен:
+        // это экономит сеть и батарею. Новости ВК уже проверены выше.
+        if (!preferences.balance && !preferences.payments) {
+            return@withContext Result.success()
+        }
+
+        // Баланс и платежи проверяем по каждому сохранённому абоненту.
+        if (profiles.isEmpty()) {
+            val legacyCredentials = legacy ?: return@withContext Result.success()
+            processProfile(
+                profileId = LEGACY_PROFILE_ID,
+                login = legacyCredentials.first,
+                password = legacyCredentials.second,
+                contract = null,
+                address = null,
+                preferences = preferences,
+                profileStore = profileStore,
+            )
+            return@withContext Result.success()
+        }
+
+        profiles.forEach { profile ->
+            // Выход мог начаться после проверки предыдущего абонента.
+            if (WipeState.isPending(applicationContext)) return@withContext Result.success()
+            // Сбой чтения состояния одного абонента не должен прерывать
+            // проверку остальных.
+            try {
+                processProfile(
+                    profileId = profile.id,
+                    login = profile.login,
+                    password = profile.password,
+                    contract = profile.contract ?: profile.login,
+                    address = profile.address,
+                    preferences = preferences,
+                    profileStore = profileStore,
+                )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                // Следующий профиль проверим в этом же запуске.
+            }
+        }
+        Result.success()
+    }
+
+    /**
+     * Уведомление и запись состояния абонента выполняются только под общим
+     * с полным выходом замком. Без него воркер успевал проверить профиль, а
+     * показать уведомление или записать ключи — уже после очистки.
+     */
+    private inline fun publish(block: () -> Unit) {
+        synchronized(notificationStateLock) {
+            if (WipeState.isPending(applicationContext)) return
+            block()
+        }
+    }
+
+    /** Абонент ещё не удалён: обычный профиль есть в хранилище, legacy-пароль не стёрт. */
+    private fun profileExists(profileId: String, profileStore: ProfileStore): Boolean =
+        if (profileId != LEGACY_PROFILE_ID) {
+            profileStore.state().profiles.any { it.id == profileId }
+        } else {
+            // Для legacy-профиля отсутствие пароля в хранилище тоже
+            // означает, что абонент уже удалён (обычный выход или wipe).
+            CredentialStore(applicationContext).load() != null
+        }
+
+    /**
+     * Один абонент: вход, проверка баланса и платежей, снимок для списка.
+     * Ошибка одного профиля не мешает остальным.
+     */
+    private suspend fun processProfile(
+        profileId: String,
+        login: String,
+        password: String,
+        contract: String?,
+        address: String?,
+        preferences: NotificationPreferences,
+        profileStore: ProfileStore,
+    ) {
+        val state = NotificationStateStore(applicationContext, profileId)
+        val now = System.currentTimeMillis()
+        val calendar = Calendar.getInstance()
+        val currentMonthKey = String.format(
+            Locale.ROOT,
+            "%04d-%02d",
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH) + 1,
+        )
+        val balancePaused = state.balanceNotifiedCycle == currentMonthKey
+        val runPayments = preferences.payments &&
+            now - state.lastPaymentCheckAt >= PAYMENT_INTERVAL_MS
+        // Баланс имеет смысл проверять только с 20-го числа: раньше списаний
+        // по тарифу не будет, а лишние запросы нагружают кабинет.
+        val runBalance = preferences.balance && !balancePaused &&
+            calendar.get(Calendar.DAY_OF_MONTH) >= BALANCE_CHECK_DAY &&
+            now - state.lastBalanceCheckAt >= BALANCE_INTERVAL_MS
+
+        // Если проверки для этого абонента не нужны — в кабинет не входим.
+        if (!runPayments && !runBalance) return
+
+        val todayIso = String.format(
+            Locale.ROOT,
+            "%04d-%02d-%02d",
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH) + 1,
+            calendar.get(Calendar.DAY_OF_MONTH),
+        )
+        val monthStartIso = String.format(
+            Locale.ROOT,
+            "%04d-%02d-01",
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH) + 1,
+        )
+
+        val repository = VidikonRepository()
+        try {
+            when (repository.login(login, password)) {
+                is LoginResult.Success -> {
+                    val dashboard = if (runBalance) attemptOrNull { repository.dashboard() } else null
+                    if (dashboard != null && profileId != LEGACY_PROFILE_ID) {
+                        // Снимок для списка профилей: фоновой проверке он нужен
+                        // не меньше, чем экрану «Баланс».
+                        profileStore.updateSnapshot(
+                            id = profileId,
+                            balance = dashboard.balance.balance,
+                            currency = dashboard.balance.currency,
+                        )
+                    }
+                    // Платежи для уведомлений — общая история; для баланса —
+                    // отдельная выборка текущего месяца.
+                    val paymentItems = if (runPayments) {
+                        attemptOrNull { repository.payments() }?.items
+                    } else {
+                        null
+                    }
+                    val monthPayments = if (runBalance) {
+                        attemptOrNull { repository.payments(monthStartIso, todayIso) }?.items
+                    } else {
+                        null
+                    }
+
+                    // Пока шли сетевые запросы, профиль могли удалить или
+                    // начать полный выход. Уведомление об удалённом абоненте
+                    // показывать нельзя, даже если wipe уже завершился.
+                    if (!profileExists(profileId, profileStore)) return
+
+                    // Отметку времени ставим только при успешно полученных данных:
+                    // иначе разовый сбой сети отложил бы следующую проверку на 6 часов.
+                    if (runBalance) {
+                        // Список услуг приходит отдельным запросом: если он не
+                        // загрузился, проверку нельзя считать успешной.
+                        if (dashboard != null &&
+                            monthPayments != null &&
+                            dashboard.accounts.isNotEmpty() &&
+                            parseMoney(dashboard.balance.balance) != null
+                        ) {
+                            publish {
+                                // Профиль могли удалить после проверки выше.
+                                if (profileExists(profileId, profileStore)) {
+                                    checkBalance(
+                                        state = state,
+                                        dashboard = dashboard,
+                                        payments = monthPayments,
+                                        profileId = profileId,
+                                        contract = contract,
+                                        address = address,
+                                    )
+                                    state.lastBalanceCheckAt = System.currentTimeMillis()
+                                }
+                            }
+                        }
+                    }
+                    if (runPayments && paymentItems != null) {
+                        publish {
+                            if (profileExists(profileId, profileStore)) {
+                                checkPayment(
+                                    state = state,
+                                    payments = paymentItems,
+                                    profileId = profileId,
+                                    contract = contract,
+                                    address = address,
+                                )
+                                state.lastPaymentCheckAt = System.currentTimeMillis()
+                            }
+                        }
+                    }
+                }
+
+                is LoginResult.Failure,
+                is LoginResult.PasswordChangeRequired,
+                -> Unit
+            }
+        } catch (exception: CancellationException) {
+            // Система отменила работу (например, при выходе из приложения):
+            // не выдаём это за сетевой сбой и не пишем состояние.
+            throw exception
+        } catch (exception: Exception) {
+            // Сеть/кабинет временно недоступны — следующий цикл попробует сам.
+        }
+    }
+
+    /** Есть ли хоть один абонент, для которого имеют смысл новости ВК. */
+    private fun hasSubscribers(): Boolean =
+        ProfileStore(applicationContext).state().profiles.isNotEmpty() ||
+            CredentialStore(applicationContext).load() != null
+
+    private fun checkPost(state: NotificationStateStore, posts: List<VkPost>) {
+        // Полный выход мог завершиться после чтения профилей в doWork:
+        // под замком уведомление и очистка состояния не пересекутся.
+        publish {
+            if (hasSubscribers()) checkPostLocked(state, posts)
+        }
+    }
+
+    private fun checkPostLocked(state: NotificationStateStore, posts: List<VkPost>) {
+        val newestId = posts.mapNotNull { it.id }.maxOrNull()
+        // Записи без номера не видны сравнению по id и навсегда выпадали бы
+        // из уведомлений: при любом «дырявом» ответе работаем целиком по
+        // запасному ключу «id|дата».
+        if (newestId == null || posts.any { it.id == null }) {
+            checkPostByKey(state, posts)
+            return
+        }
+        val previous = state.lastPostId
+        if (previous == 0) {
+            // Первый запуск или очистка: текущую ленту считаем уже увиденной.
+            markPostsSeen(state, posts)
+            return
+        }
+        // За час в выдаче может оказаться несколько новых записей: показываем
+        // их одним уведомлением, а не только самую свежую.
+        val fresh = freshVkPosts(posts, previous)
+        if (fresh.isEmpty()) return
+        // Если показать уведомление нельзя — не помечаем посты увиденными.
+        if (!AppNotifications.showNews(applicationContext, newsDigestText(fresh))) return
+        markPostsSeen(state, posts)
+    }
+
+    /**
+     * Помечает ленту увиденной, двигая оба указателя сразу. Если обновить
+     * только id, запасной путь по ключу («дырявый» ответ ВК без id) снова
+     * считал бы уже показанные записи новыми — и наоборот.
+     */
+    private fun markPostsSeen(state: NotificationStateStore, posts: List<VkPost>) {
+        posts.mapNotNull { it.id }.maxOrNull()?.let { id ->
+            state.lastPostId = maxOf(id, state.lastPostId)
+        }
+        // Даже без id берём самую свежую запись, а не первую: первым может
+        // стоять закреплённый пост, из-за которого новые не замечались.
+        posts.maxByOrNull { postDateOrder(it.date) }?.let { post ->
+            postKey(post)?.let { state.lastPostKey = it }
+        }
+    }
+
+    /** Запасной путь для ответа ВК без id: сравниваем ключ «id|дата». */
+    private fun checkPostByKey(state: NotificationStateStore, posts: List<VkPost>) {
+        val post = posts.maxByOrNull { postDateOrder(it.date) } ?: return
+        val key = postKey(post) ?: return
+        val previous = state.lastPostKey
+        // Запись с номером уже учтена сравнением по id: не показываем её
+        // повторно только потому, что запасной ключ отстал.
+        val seenById = post.id != null && state.lastPostId != 0 && post.id!! <= state.lastPostId
+        if (seenById || previous == null || previous == key) {
+            markPostsSeen(state, posts)
+            return
+        }
+        val text = post.text.trim().takeIf { it.isNotBlank() } ?: return
+        if (!AppNotifications.showNews(applicationContext, text)) return
+        markPostsSeen(state, posts)
+    }
+
+    /** Дата поста в виде числа для выбора самой свежей записи. */
+    private fun postDateOrder(raw: String): Int {
+        val (day, month, year) = parseCabinetDate(raw) ?: return 0
+        return year * 10_000 + month * 100 + day
+    }
+
+    /**
+     * Баланс в кабинете общий для договора, поэтому сравниваем его с суммой
+     * абонплаты по всем услугам — так же, как это делает экран «Баланс».
+     * Предупреждаем только после 20-го числа и не чаще одного раза в месяц.
+     * Если в истории есть списание 1-го числа по каждой услуге — считаем,
+     * что абонплата уже списана.
+     */
+    private fun checkBalance(
+        state: NotificationStateStore,
+        dashboard: Dashboard,
+        payments: List<Payment>,
+        profileId: String,
+        contract: String?,
+        address: String?,
+    ) {
+        val balanceValue = parseMoney(dashboard.balance.balance) ?: return
+        // Если список услуг не загрузился (сбой дополнительного запроса кабинета),
+        // не считаем, что баланс в порядке, и не ставим паузу до следующего месяца.
+        if (dashboard.accounts.isEmpty()) return
+        val calendar = Calendar.getInstance()
+        val monthKey = String.format(
+            Locale.ROOT,
+            "%04d-%02d",
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH) + 1,
+        )
+        val rents = dashboard.accounts.mapNotNull { account ->
+            parseMoney(account.rent)?.takeIf { it > 0 }?.let { rent -> account to rent }
+        }
+
+        // Держим метки только текущего месяца.
+        state.notifiedInsufficient = state.notifiedInsufficient
+            .filter { it.startsWith("$monthKey|") }
+            .toSet()
+        if (calendar.get(Calendar.DAY_OF_MONTH) < BALANCE_CHECK_DAY) return
+
+        // После успешного предупреждения в этом месяце баланс больше не проверяем
+        // до следующего 20-го числа.
+        if (state.balanceNotifiedCycle == monthKey) return
+
+        // Нулевая абонплата: списаний не будет, повторные запросы не нужны.
+        if (rents.isEmpty()) {
+            state.balanceNotifiedCycle = monthKey
+            return
+        }
+
+        val totalRent = rents.sumOf { it.second }
+        val charged = rents.all { (_, rent) -> wasChargedThisMonth(payments, rent, calendar) }
+        // Баланса хватает на все услуги или абонплата уже списана — до
+        // следующего 20-го числа проверять нечего.
+        if (balanceValue + 0.005 >= totalRent || charged) {
+            state.balanceNotifiedCycle = monthKey
+            return
+        }
+
+        val marker = "$monthKey|$BALANCE_NOTIFICATION_KEY"
+        if (marker in state.notifiedInsufficient) {
+            state.balanceNotifiedCycle = monthKey
+            return
+        }
+
+        if (AppNotifications.showInsufficientFunds(
+                context = applicationContext,
+                profileId = profileId,
+                contract = contract,
+                address = address,
+                shortfall = totalRent - balanceValue,
+            )
+        ) {
+            state.notifiedInsufficient = state.notifiedInsufficient + marker
+            state.balanceNotifiedCycle = monthKey
+        }
+    }
+
+    private fun checkPayment(
+        state: NotificationStateStore,
+        payments: List<Payment>,
+        profileId: String,
+        contract: String?,
+        address: String?,
+    ) {
+        val known = payments.mapNotNull { paymentKey(it) }
+        val seen = state.seenPaymentKeys
+        if (!state.paymentBaselineReady) {
+            // Обновление с версии без флага: сохранённые ключи уже есть — просто
+            // отмечаем baseline готовым, чтобы не потерять новые платежи.
+            if (seen.isEmpty()) {
+                // Первый запуск или очистка: текущую историю (в том числе пустую)
+                // считаем уже увиденной.
+                state.seenPaymentKeys = mergePaymentKeys(known, emptySet())
+                state.paymentBaselineReady = true
+                return
+            }
+            state.paymentBaselineReady = true
+        }
+        if (payments.isEmpty()) return
+
+        // За время между проверками оплат могло быть несколько: показываем все новые,
+        // объединяя их в одно уведомление.
+        val fresh = payments
+            .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
+            .distinctBy { it.first }
+            .filter { (key, _) -> key !in seen }
+            .map { it.second }
+        if (fresh.isEmpty()) return
+        // Если показать уведомление нельзя — не помечаем платежи увиденными.
+        if (!AppNotifications.showPayment(
+                context = applicationContext,
+                profileId = profileId,
+                contract = contract,
+                address = address,
+                text = paymentText(fresh),
+            )
+        ) {
+            return
+        }
+        state.seenPaymentKeys = mergePaymentKeys(known, seen)
+    }
+
+    /** Свежие ключи идут первыми, давние ограничиваем по количеству. */
+    private fun mergePaymentKeys(known: List<String>, seen: Set<String>): Set<String> =
+        (known + seen).distinct().take(MAX_PAYMENT_KEYS).toSet()
+
+    /** Один платёж — сумма, несколько — одна общая сумма, чтобы не спамить. */
+    private fun paymentText(payments: List<Payment>): String {
+        val amounts = payments.map { parseMoney(it.amount) }
+        if (amounts.all { it != null }) {
+            val total = amounts.filterNotNull().sum()
+            return if (payments.size == 1) {
+                // Не утверждаем, что платёж уже зачислен: в истории он может быть
+                // в обработке или отклонён, а сумма в любом случае полезнее статуса.
+                "Новый платёж на сумму ${formatRubles(total)}"
+            } else {
+                val count = payments.size
+                "$count ${pluralNewPayments(count)} на общую сумму ${formatRubles(total)}"
+            }
+        }
+        if (payments.size > 1) {
+            val count = payments.size
+            return "Поступило $count ${pluralNewPayments(count)}"
+        }
+        val raw = payments.first().amount?.trim().orEmpty()
+        return if (raw.isNotBlank()) {
+            "Новый платёж на сумму $raw"
+        } else {
+            "Поступил новый платёж"
+        }
+    }
+
+    private fun wasChargedThisMonth(
+        payments: List<Payment>,
+        rent: Double,
+        calendar: Calendar,
+    ): Boolean {
+        val month = calendar.get(Calendar.MONTH) + 1
+        val year = calendar.get(Calendar.YEAR)
+        return payments.any { payment ->
+            val date = parseCabinetDate(payment.date) ?: return@any false
+            if (date.first != 1 || date.second != month || normalizeYear(date.third) != year) {
+                return@any false
+            }
+            // Если сумма распознана — считаем оплатой только совпадающее/большее списание.
+            // Если сумму прочитать не удалось, всё равно считаем, что тариф списан 1-го числа.
+            val amount = parseMoney(payment.amount)
+            amount == null || amount >= rent * 0.9
+        }
+    }
+
+    private fun pluralNewPayments(count: Int): String {
+        val last = count % 10
+        val lastTwo = count % 100
+        return when {
+            last == 1 && lastTwo != 11 -> "новый платёж"
+            last in 2..4 && lastTwo !in 12..14 -> "новых платежа"
+            else -> "новых платежей"
+        }
+    }
+
+    // Ключ только по идентичности поста: текст может меняться из-за разрешения ссылок,
+    // и это не должно создавать ложные/потерю уведомлений.
+    private fun postKey(post: VkPost?): String? = post?.let {
+        listOf(it.id?.toString().orEmpty(), it.date).joinToString("|")
+    }
+
+    // Номер платежа уникален, поэтому статус/сумма не создают повторное уведомление.
+    private fun paymentKey(payment: Payment?): String? = payment?.let {
+        val id = it.paymentId?.trim().orEmpty()
+        if (id.isNotEmpty()) {
+            "id:$id"
+        } else {
+            listOf(
+                it.date.orEmpty(),
+                it.amount.orEmpty(),
+                it.status.orEmpty(),
+            ).joinToString("|")
+        }
+    }
+
+    companion object {
+        private const val WORK_NAME = "vidikon_periodic_sync"
+
+        private const val PAYMENT_INTERVAL_MS = 6L * 60 * 60 * 1000
+        private const val BALANCE_INTERVAL_MS = 6L * 60 * 60 * 1000
+
+        /** Раньше этого числа месяца баланс не проверяем. */
+        private const val BALANCE_CHECK_DAY = 20
+
+        /** Одно уведомление о нехватке средств на общую абонплату по договору. */
+        private const val BALANCE_NOTIFICATION_KEY = "agreement"
+
+        /** Сколько ключей платежей помним, чтобы не разрастаться и не терять новые. */
+        private const val MAX_PAYMENT_KEYS = 500
+
+        /**
+         * Общий замок постановки и отмены расписания. Без него schedule() из
+         * только что завершённого входа мог выполниться после cancel() выхода
+         * и вернуть часовую работу уже после полного выхода.
+         */
+        private val scheduleLock = Any()
+
+        /** Останавливает фоновые проверки, чтобы они не сработали после выхода. */
+        fun cancel(context: Context) {
+            synchronized(scheduleLock) {
+                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            }
+        }
+
+        fun schedule(context: Context) {
+            synchronized(scheduleLock) {
+                scheduleLocked(context)
+            }
+        }
+
+        private fun scheduleLocked(context: Context) {
+            // Маркер выхода записывается до очистки: если он на диске,
+            // расписание не возвращаем — его поставит следующий успешный вход.
+            if (WipeState.isPending(context)) return
+            val request = PeriodicWorkRequestBuilder<VidikonSyncWorker>(1, TimeUnit.HOURS)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build(),
+                )
+                .build()
+
+            // Расписание меняем только один раз при смене его версии.
+            // При обычном открытии приложения таймер не сбрасываем.
+            val store = NotificationStateStore(context.applicationContext)
+            val scheduleVersion = "news-1h-balance-6h-v1"
+            val policy = if (store.scheduleVersion == scheduleVersion) {
+                ExistingPeriodicWorkPolicy.KEEP
+            } else {
+                ExistingPeriodicWorkPolicy.UPDATE
+            }
+
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                WORK_NAME,
+                policy,
+                request,
+            )
+            // Версию сохраняем только после успешной постановки в очередь,
+            // иначе сбой оставил бы старое расписание с политикой KEEP.
+            store.scheduleVersion = scheduleVersion
+        }
+    }
+}
+
+/**
+ * Общий замок «показать уведомление и записать состояние абонента» и
+ * «стереть состояние при полном выходе». Без него воркер успевал проверить
+ * абонента, а уведомление показывал уже после очистки.
+ */
+internal val notificationStateLock = Any()
+
+/**
+ * Посты, появившиеся после последнего показанного. Опираемся на id, а не на
+ * порядок: ВК ставит закреплённый пост первым, даже если он старый.
+ * id записей одной стены растёт со временем.
+ */
+internal fun freshVkPosts(posts: List<VkPost>, lastId: Int): List<VkPost> =
+    posts.filter { post -> (post.id ?: 0) > lastId }
+        .sortedByDescending { it.id ?: 0 }
+
+/**
+ * Текст сводного уведомления: один пост — как раньше, несколько — заголовок
+ * и по первой строке каждой записи. Полные тексты открываются во вкладке новостей.
+ */
+internal fun newsDigestText(posts: List<VkPost>): String {
+    val ordered = posts.sortedByDescending { it.id ?: 0 }
+    if (ordered.isEmpty()) return ""
+    if (ordered.size == 1) return ordered.first().text.trim()
+
+    val count = ordered.size
+    val heading = "$count ${pluralRecords(count)} в сообществе «Видикон»"
+    val lines = ordered.map { post ->
+        val snippet = post.text.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+            .take(NEWS_SNIPPET_LENGTH)
+        "• $snippet"
+    }
+    return (listOf(heading) + lines).joinToString("\n")
+}
+
+private const val NEWS_SNIPPET_LENGTH = 80
+
+private fun pluralRecords(count: Int): String {
+    val last = count % 10
+    val lastTwo = count % 100
+    return when {
+        last == 1 && lastTwo != 11 -> "новая запись"
+        last in 2..4 && lastTwo !in 12..14 -> "новые записи"
+        else -> "новых записей"
+    }
+}
+
+/** Названия месяцев, которые кабинет пишет словами в истории платежей. */
+private val RU_MONTHS = mapOf(
+    "января" to 1,
+    "февраля" to 2,
+    "марта" to 3,
+    "апреля" to 4,
+    "мая" to 5,
+    "июня" to 6,
+    "июля" to 7,
+    "августа" to 8,
+    "сентября" to 9,
+    "октября" to 10,
+    "ноября" to 11,
+    "декабря" to 12,
+)
+
+/** Дата из истории кабинета: «28 сентября 2026», «28.09.2026», «2026-09-28». */
+internal fun parseCabinetDate(raw: String?): Triple<Int, Int, Int>? {
+    val value = raw?.trim().orEmpty()
+    // Формат ISO проверяем первым: иначе «2026-09-28» может совпасть
+    // с шаблоном «26-09-28» и дать неверный год.
+    Regex("""(\d{4})-(\d{2})-(\d{2})""").find(value)?.let { match ->
+        return Triple(
+            match.groupValues[3].toInt(),
+            match.groupValues[2].toInt(),
+            match.groupValues[1].toInt(),
+        )
+    }
+    Regex("""(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2,4})""").find(value)?.let { match ->
+        return Triple(
+            match.groupValues[1].toInt(),
+            match.groupValues[2].toInt(),
+            normalizeYear(match.groupValues[3].toInt()),
+        )
+    }
+    Regex("""(\d{1,2})\s+([А-Яа-яЁё]+)\s+(\d{2,4})""").find(value)?.let { match ->
+        val month = RU_MONTHS[match.groupValues[2].lowercase(Locale.ROOT)] ?: return@let
+        return Triple(
+            match.groupValues[1].toInt(),
+            month,
+            normalizeYear(match.groupValues[3].toInt()),
+        )
+    }
+    return null
+}
+
+private fun normalizeYear(year: Int): Int = if (year < 100) 2000 + year else year

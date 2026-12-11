@@ -1,0 +1,36 @@
+package ru.vidikon.lk.data
+
+import android.content.Context
+import java.io.File
+
+/**
+ * Удаляет с диска все файлы хранилища SharedPreferences с именем [fileName].
+ *
+ * Кроме основного `name.xml` Android оставляет резервную копию `name.xml.bak`:
+ * перед записью текущий файл переименовывается в `.bak`, а при сбое записи
+ * (нет места, ошибка диска) резервная копия не удаляется. При следующем запуске
+ * она молча восстанавливается вместо основного файла — вместе с keyset, который
+ * EncryptedSharedPreferences держит в том же файле. Поэтому недостаточно удалить
+ * только `name.xml`: стираются все файлы вида `name.xml*`.
+ *
+ * Возвращает true, только если после удаления в каталоге не осталось ни одного
+ * файла этого хранилища.
+ */
+internal fun deletePreferenceFiles(appContext: Context, fileName: String): Boolean =
+    deletePreferenceFiles(File(appContext.dataDir, "shared_prefs"), fileName)
+
+internal fun deletePreferenceFiles(directory: File, fileName: String): Boolean {
+    fun leftovers(): List<File> = directory
+        .listFiles { file -> isPreferenceFile(file.name, fileName) }
+        ?.toList()
+        .orEmpty()
+    leftovers().forEach { file ->
+        // Файл мог исчезнуть между листингом и удалением — это не ошибка.
+        if (!file.delete() && file.exists()) return false
+    }
+    return leftovers().isEmpty()
+}
+
+/** Основной файл, его резервные копии и отдельный файл keyset старых версий библиотеки. */
+internal fun isPreferenceFile(name: String, fileName: String): Boolean =
+    name.startsWith("$fileName.xml") || name == "${fileName}_preferences_keyset.xml"

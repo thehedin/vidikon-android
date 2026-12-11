@@ -1,0 +1,3573 @@
+package ru.vidikon.lk
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Patterns
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.CookieManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ru.vidikon.lk.data.BalanceResponse
+import ru.vidikon.lk.data.NotificationPreferences
+import ru.vidikon.lk.data.NotificationStateStore
+import ru.vidikon.lk.data.PasswordChangeForm
+import ru.vidikon.lk.data.Payment
+import ru.vidikon.lk.data.PaymentFormInfo
+import ru.vidikon.lk.data.Profile
+import ru.vidikon.lk.data.ProfileInfo
+import ru.vidikon.lk.data.ProfileRules
+import ru.vidikon.lk.data.PromisedPaymentInfo
+import ru.vidikon.lk.data.SecuritySettings
+import ru.vidikon.lk.data.SecurityStore
+import ru.vidikon.lk.data.ServiceAccount
+import ru.vidikon.lk.data.VoluntaryBlockForm
+import ru.vidikon.lk.data.VoluntaryBlockPreview
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+
+/** Ссылки заданы в приложении: это публичные страницы, секретов здесь нет. */
+private object SupportLinks {
+    const val FORM_URL = "https://vidikon.tv/pismo/"
+    const val TELEGRAM_URL = "https://t.me/vidikonbot_bot"
+    const val MAX_URL = "https://max.ru/id6231037545_bot"
+    const val PHONE = "+74912709709"
+}
+
+private const val TARIFF_SELECTOR_URL = "https://vidikon.tv/"
+private const val DAY_MILLIS = 86_400_000L
+
+/** В WebView разрешена только форма обратной связи: остальное открываем в браузере. */
+private fun isSupportFormUrl(uri: Uri): Boolean =
+    uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host.equals("vidikon.tv", ignoreCase = true) &&
+        uri.path.orEmpty().trimEnd('/').equals("/pismo", ignoreCase = true)
+
+private fun openExternalUrl(context: Context, url: String) {
+    // Ссылки приходят из внешних новостей ВК: запускаем только безопасные
+    // схемы, а не произвольный intent:/file:/javascript:.
+    val uri = runCatching { url.toUri() }.getOrNull() ?: return
+    val scheme = uri.scheme?.lowercase() ?: return
+    if (scheme !in setOf("http", "https", "tel", "mailto")) return
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+}
+
+private fun openDialer(context: Context, phone: String) {
+    runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, "tel:$phone".toUri())) }
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    } else {
+        // На старых Android отдельного экрана настроек уведомлений нет.
+        appDetailsIntent(context)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val manager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return manager.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+/** Карточка нашего приложения в системных настройках. */
+private fun appDetailsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        .setData("package:${context.packageName}".toUri())
+
+/**
+ * null — показывать нечего: уже разрешено или запрос уже показывали.
+ * По нажатию кнопки (once = false) запрос показываем снова даже после отказа.
+ */
+/*
+ * Запрос нужен только ради стабильных локальных проверок кабинета на устройствах,
+ * которые агрессивно усыпляют фоновую работу. Разрешение не запрашивается
+ * автоматически без действия пользователя, поэтому это осознанное исключение.
+ */
+@SuppressLint("BatteryLife")
+private fun batteryExemptionIntent(
+    context: Context,
+    once: Boolean,
+    store: NotificationStateStore,
+): Intent? {
+    if (isIgnoringBatteryOptimizations(context)) {
+        return if (once) null else appDetailsIntent(context)
+    }
+    if (once && store.batteryRequestShown) return null
+    if (once) store.batteryRequestShown = true
+    return Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        .setData("package:${context.packageName}".toUri())
+}
+
+private fun startBatteryExemption(context: Context, intent: Intent) {
+    runCatching {
+        context.startActivity(intent)
+    }.onFailure {
+        runCatching { context.startActivity(appDetailsIntent(context)) }
+    }
+}
+
+private fun requestBatteryExemptionOnce(context: Context, store: NotificationStateStore) {
+    batteryExemptionIntent(context, once = true, store)?.let { startBatteryExemption(context, it) }
+}
+
+enum class HomeTab { Balance, Payments, Services, Notifications, Support, Security }
+
+class MainActivity : FragmentActivity() {
+    /** Вкладка, открытая из уведомления; меняется и при повторном onNewIntent. */
+    private val requestedTab = mutableStateOf(HomeTab.Balance)
+
+    /**
+     * Номер запроса вкладки. Без него повторный тап по уведомлению той же
+     * вкладки не изменил бы состояние и не переключил экран.
+     */
+    private val requestedTabVersion = mutableIntStateOf(0)
+
+    /** Профиль из уведомления: переключаемся после разблокировки. */
+    private val requestedProfileId = mutableStateOf<String?>(null)
+    private val profileRequestVersion = mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AppNotifications.createChannels(this)
+        // Расписание фоновых проверок ставит модель после чтения профилей
+        // (VidikonViewModel.initialize): после полного выхода проверок быть
+        // не должно, а чтение зашифрованного хранилища на главном потоке
+        // здесь недопустимо.
+        if (savedInstanceState == null) {
+            // Обрабатываем launch-intent только при первом создании: иначе
+            // поворот экрана снова применил бы старую навигацию из уведомления.
+            requestedTab.value = AppNotifications.tabFromExtra(
+                intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB),
+            )
+            requestedProfileId.value =
+                intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+        } else {
+            requestedTabVersion.intValue = savedInstanceState.getInt(KEY_TAB_VERSION, 0)
+            profileRequestVersion.intValue = savedInstanceState.getInt(KEY_PROFILE_VERSION, 0)
+            requestedTab.value = restoreTab(savedInstanceState.getString(KEY_REQUESTED_TAB))
+            requestedProfileId.value = savedInstanceState.getString(KEY_REQUESTED_PROFILE)
+        }
+        setContent {
+            MaterialTheme {
+                VidikonApp(
+                    initialTab = requestedTab.value,
+                    tabRequestVersion = requestedTabVersion.intValue,
+                    requestedProfileId = requestedProfileId.value,
+                    profileRequestVersion = profileRequestVersion.intValue,
+                    onProfileRequestHandled = {
+                        requestedProfileId.value = null
+                        intent?.removeExtra(AppNotifications.EXTRA_PROFILE_ID)
+                        profileRequestVersion.intValue += 1
+                    },
+                    onTabRequestConsumed = { requestedTab.value = HomeTab.Balance },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedTab.value =
+            AppNotifications.tabFromExtra(intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB))
+        requestedTabVersion.intValue += 1
+        requestedProfileId.value = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+        profileRequestVersion.intValue += 1
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_TAB_VERSION, requestedTabVersion.intValue)
+        outState.putString(KEY_REQUESTED_TAB, requestedTab.value.name)
+        outState.putString(KEY_REQUESTED_PROFILE, requestedProfileId.value)
+        outState.putInt(KEY_PROFILE_VERSION, profileRequestVersion.intValue)
+    }
+
+    private fun restoreTab(name: String?): HomeTab =
+        runCatching { HomeTab.valueOf(name.orEmpty()) }.getOrDefault(HomeTab.Balance)
+
+    private companion object {
+        const val KEY_TAB_VERSION = "tab_request_version"
+        const val KEY_REQUESTED_TAB = "requested_tab"
+        const val KEY_REQUESTED_PROFILE = "requested_profile"
+        const val KEY_PROFILE_VERSION = "profile_request_version"
+    }
+}
+
+/**
+ * Разблокирован ли экран в текущем процессе. Поворот экрана и смена
+ * конфигурации не должны требовать PIN заново, но новый процесс
+ * (холодный старт) всегда начинается с заблокированного экрана.
+ */
+private object AppLockSession {
+    var unlocked: Boolean = false
+}
+
+@Composable
+fun VidikonApp(
+    vm: VidikonViewModel = viewModel(),
+    initialTab: HomeTab = HomeTab.Balance,
+    tabRequestVersion: Int = 0,
+    requestedProfileId: String? = null,
+    profileRequestVersion: Int = 0,
+    onProfileRequestHandled: () -> Unit = {},
+    onTabRequestConsumed: () -> Unit = {},
+) {
+    val state = vm.uiState
+    val context = LocalContext.current
+    val notificationStore = remember { NotificationStateStore(context.applicationContext) }
+    val securityStore = remember { SecurityStore(context.applicationContext) }
+    // Последнее состояние, уже прочитанное в этом процессе: при повороте
+    // не показываем пустой экран и не трогаем зашифрованное хранилище зря.
+    val cachedSecurity = remember { SecurityStore.lastKnownSettings() }
+    var securitySettings by remember { mutableStateOf(cachedSecurity ?: SecuritySettings()) }
+    var securityLoaded by remember { mutableStateOf(cachedSecurity != null) }
+    var appLocked by remember {
+        mutableStateOf(
+            cachedSecurity?.let {
+                it.corrupted || (it.enabled && !AppLockSession.unlocked)
+            } ?: false,
+        )
+    }
+    val scope = rememberCoroutineScope()
+
+    // Чтение настроек входа (первое обращение к Keystore) — только в фоне.
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) { securityStore.settings() }
+        securitySettings = loaded
+        if (!securityLoaded) {
+            // Контент до этого не показывался, поэтому решение о замке можно
+            // принять только сейчас. Повреждённое хранилище всегда запирает.
+            appLocked = loaded.corrupted || (loaded.enabled && !AppLockSession.unlocked)
+            securityLoaded = true
+        }
+    }
+
+    val unlockApp: () -> Unit = {
+        AppLockSession.unlocked = true
+        appLocked = false
+    }
+
+    val refreshSecurity: () -> Unit = {
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) { securityStore.settings() }
+            securitySettings = updated
+            if (updated.corrupted) {
+                // Защиту нельзя прочитать — не оставляем приложение открытым.
+                appLocked = true
+                AppLockSession.unlocked = false
+            } else if (updated.enabled && !appLocked) {
+                // Настройки меняют из уже открытого приложения: включение входа
+                // по PIN не должно внезапно запирать экран при следующем повороте.
+                AppLockSession.unlocked = true
+            }
+        }
+    }
+
+    // После полного выхода замок должен исчезнуть только если хранилище
+    // защиты действительно очищено. Если wipe не удался — остаёмся за PIN.
+    val syncSecurityAfterWipe: () -> Unit = {
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) { securityStore.settings() }
+            securitySettings = updated
+            val locked = updated.corrupted || updated.enabled
+            appLocked = locked
+            AppLockSession.unlocked = !locked
+        }
+    }
+
+    // Полное удаление данных: профили, уведомления и настройки входа.
+    // Порядок очистки задаёт модель (PIN — последним), здесь только UI.
+    val wipeAllData: () -> Unit = {
+        AppLockSession.unlocked = false
+        appLocked = true
+        vm.logout(onFinished = syncSecurityAfterWipe)
+    }
+
+    // Доведение wipe на холодном старте могло снять PIN: перечитываем настройки
+    // защиты, иначе замок оставался бы висеть поверх уже очищенного приложения.
+    LaunchedEffect(state.wipeRecovered) {
+        if (state.wipeRecovered) syncSecurityAfterWipe()
+    }
+
+    // PIN запрашивается только при холодном старте: возврат из фона не запирает
+    // приложение, поэтому таймер автоблокировки не нужен.
+
+    var notificationPreferences by remember { mutableStateOf(notificationStore.preferences()) }
+    val previousToken = remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.token) {
+        val token = state.token
+        if (previousToken.value != token) {
+            // Сессия завершилась: запрос вкладки из уведомления больше не
+            // актуален. При холодном старте он не проходит через эффект
+            // HomeScreen, и без сброса после выхода и повторного входа
+            // открывалась бы старая вкладка.
+            if (previousToken.value != null && token == null) onTabRequestConsumed()
+            // Настройки уведомлений стираются при выходе; читаем их заново
+            // при любой смене сессии, иначе после повторного входа экран
+            // показывал бы переключатели прошлого абонента.
+            notificationPreferences = NotificationStateStore(
+                context.applicationContext,
+            ).preferences()
+            previousToken.value = token
+        }
+    }
+
+    // Системное разрешение спрашиваем только по действию пользователя на экране
+    // уведомлений, а не на холодном старте: иначе отказ менял бы настройки
+    // приложения без явного запроса.
+
+    LaunchedEffect(Unit) {
+        vm.initialize()
+    }
+
+    // Переход из уведомления к нужному абоненту. Пока приложение за замком
+    // или идёт обязательная смена пароля — ждём. После обработки запрос
+    // сбрасывается, чтобы повторная разблокировка не переключила профиль снова.
+    LaunchedEffect(
+        requestedProfileId,
+        profileRequestVersion,
+        appLocked,
+        state.token,
+        state.pendingToken,
+        state.profilesLoaded,
+    ) {
+        val id = requestedProfileId ?: return@LaunchedEffect
+        if (appLocked) return@LaunchedEffect
+        if (state.pendingToken != null) return@LaunchedEffect
+        // На холодном старте профили ещё читаются в фоне: до первого ответа
+        // хранилища «профиль не найден» — не факт, что он удалён.
+        if (!vm.uiState.profilesLoaded) return@LaunchedEffect
+        while (vm.uiState.loading || vm.uiState.profileBusy) delay(200)
+        val current = vm.uiState
+        val needsLogin = current.token == null || id != current.activeProfileId
+        if (!needsLogin) {
+            onProfileRequestHandled()
+            return@LaunchedEffect
+        }
+        if (current.savedProfiles.none { it.id == id }) {
+            // Профиль удалён — запрос больше не актуален.
+            onProfileRequestHandled()
+            return@LaunchedEffect
+        }
+        // Помечаем обработанным только после того, как переключение принято;
+        // иначе неудачный старт «съел» бы deep-link.
+        if (vm.switchProfile(id)) onProfileRequestHandled()
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!securityLoaded) {
+                // Настройки замка ещё читаются в фоне: не показываем ни вход,
+                // ни данные, иначе при включённой защите контент мелькнёт
+                // до появления замка.
+                Box(modifier = Modifier.fillMaxSize())
+            } else {
+            when {
+                // Требование смены пароля важнее уже открытой сессии: оно может
+                // прийти при фоновом повторном входе (reauthenticate), когда
+                // token ещё не сброшен. Иначе экран смены не показывается и
+                // кабинет бесконечно отвечает ошибкой.
+                state.pendingToken != null -> ForceChangePasswordScreen(
+                    padding = padding,
+                    vm = vm,
+                    onSkip = {
+                        // При ручном входе пароль ещё не сохранён, но он есть
+                        // в состоянии сессии — берём его оттуда.
+                        vm.skipPasswordChange(
+                            vm.uiState.sessionLogin.orEmpty(),
+                            vm.uiState.sessionPassword.orEmpty(),
+                        )
+                    },
+                )
+                state.token != null -> HomeScreen(
+                    padding = padding,
+                    vm = vm,
+                    initialTab = initialTab,
+                    tabRequestVersion = tabRequestVersion,
+                    onTabRequestConsumed = onTabRequestConsumed,
+                    notificationPreferences = notificationPreferences,
+                    onNotificationPreferencesChange = { updated ->
+                        notificationPreferences = updated
+                        notificationStore.savePreferences(updated)
+                    },
+                    // Пароль сохраняет модель профиля; здесь нужно только
+                    // закрыть экран после успешной смены.
+                    onPasswordChanged = { },
+                    securityStore = securityStore,
+                    securitySettings = securitySettings,
+                    onSecurityChanged = refreshSecurity,
+                    onWipeAll = wipeAllData,
+                )
+                else -> LoginScreen(
+                    padding = padding,
+                    vm = vm,
+                    initialLogin = vm.uiState.activeProfile?.login.orEmpty(),
+                    onLogin = { login, password ->
+                        vm.login(login, password)
+                    },
+                )
+            }
+
+            if (state.loading || state.profileBusy) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        // Пока идёт загрузка или смена профиля, касания не
+                        // должны доходить до кнопок под оверлеем: операция
+                        // ушла бы на ещё не сменившийся репозиторий.
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            if (appLocked && (securitySettings.enabled || securitySettings.corrupted)) {
+                AppLockScreen(
+                    store = securityStore,
+                    settings = securitySettings,
+                    onUnlocked = { unlockApp() },
+                    onWipe = wipeAllData,
+                )
+            }
+            }
+        }
+    }
+}
+
+@Composable
+fun LoginScreen(
+    padding: PaddingValues,
+    vm: VidikonViewModel,
+    initialLogin: String,
+    onLogin: (String, String) -> Unit,
+) {
+    var login by remember { mutableStateOf(initialLogin) }
+    var password by remember { mutableStateOf("") }
+    val savedProfiles = vm.uiState.savedProfiles
+
+    // Профили читаются в фоне после первого кадра: подставляем логин,
+    // когда он появился, но не затираем уже введённый пользователем текст.
+    LaunchedEffect(initialLogin) {
+        if (login.isBlank()) login = initialLogin
+    }
+
+    Column(
+        modifier = Modifier
+            .padding(padding)
+            .fillMaxSize()
+            .statusBarsPadding()
+            .imePadding()
+            // При открытой клавиатуре и крупном шрифте форма должна
+            // прокручиваться, иначе кнопка «Войти» уходит за экран.
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Логотип и вся форма идут единым блоком. Если есть сохранённые
+        // абоненты, логотип убираем: важнее список.
+        if (savedProfiles.isEmpty()) {
+            Spacer(modifier = Modifier.height(24.dp))
+            Image(
+                painter = painterResource(R.drawable.login_logo),
+                contentDescription = "Видикон",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.CenterHorizontally),
+                contentScale = ContentScale.FillWidth,
+            )
+            // Небольшой зазор, чтобы логотип не наезжал на заголовок.
+            Spacer(modifier = Modifier.height(12.dp))
+        } else {
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        Text(
+            text = stringResource(R.string.login_title),
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        OutlinedTextField(
+            value = login,
+            onValueChange = { login = it },
+            label = { Text(stringResource(R.string.login_hint)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text(stringResource(R.string.password_hint)) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = { onLogin(login, password) },
+            // Пока не завершён прерванный выход, вход закрыт: новый профиль
+            // был бы стёрт при следующем старте, когда очистка доведётся до конца.
+            enabled = !vm.uiState.loading && !vm.uiState.wipePending &&
+                login.isNotBlank() && password.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.login_button))
+        }
+        val successMessage = vm.uiState.successMessage
+        if (successMessage != null) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = successMessage,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+        val message = vm.uiState.message
+        if (message != null) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+        if (savedProfiles.isNotEmpty()) {
+            // Профили остаются после неудачного автовхода: сеть могла
+            // пропасть, а пароли и снимки сохранены. Тап подставляет данные
+            // в форму — пользователь сам решает, когда нажать «Войти».
+            Text(
+                text = "Сохранённые абоненты",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Card(modifier = Modifier.fillMaxWidth()) {
+                LazyColumn(modifier = Modifier.heightIn(max = 168.dp)) {
+                    items(savedProfiles, key = { it.id }) { profile ->
+                        SavedProfileRow(
+                            profile = profile,
+                            active = profile.id == vm.uiState.activeProfileId,
+                            onClick = {
+                                login = profile.login
+                                password = profile.password
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun SavedProfileRow(
+    profile: Profile,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = profile.contract?.takeIf { it.isNotBlank() } ?: profile.login,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = profile.address?.takeIf { it.isNotBlank() } ?: profile.login,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            if (active) {
+                Text(
+                    text = "Активный",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = "Выбрать",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+fun ForceChangePasswordScreen(
+    padding: PaddingValues,
+    vm: VidikonViewModel,
+    onSkip: () -> Unit,
+) {
+    var newPassword by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .padding(padding)
+            .fillMaxSize()
+            .statusBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.change_password_title),
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        val requirements = vm.uiState.passwordChangeForm?.requirements
+        if (requirements != null) {
+            Text(text = requirements, style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(
+            value = newPassword,
+            onValueChange = {
+                newPassword = it
+                localError = null
+            },
+            label = { Text(stringResource(R.string.new_password_hint)) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = confirm,
+            onValueChange = {
+                confirm = it
+                localError = null
+            },
+            label = { Text(stringResource(R.string.confirm_password_hint)) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = {
+                localError = when {
+                    newPassword.length < 6 -> "Пароль не должен быть меньше 6 символов"
+                    newPassword != confirm -> "Пароли не совпадают"
+                    else -> null
+                }
+                if (localError == null) vm.changePassword(newPassword, confirm)
+            },
+            enabled = !vm.uiState.loading && newPassword.isNotBlank() && confirm.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.change_password_button))
+        }
+        Button(
+            onClick = onSkip,
+            enabled = !vm.uiState.loading,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Не менять пароль")
+        }
+        val error = localError ?: vm.uiState.message
+        if (error != null) {
+            Text(text = error, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+fun PasswordChangeContent(
+    form: PasswordChangeForm?,
+    busy: Boolean,
+    message: String?,
+    currentSessionPassword: String,
+    onSubmit: (String, String, String) -> Unit,
+    onRetry: () -> Unit = {},
+) {
+    var current by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var currentError by remember { mutableStateOf<String?>(null) }
+    var newPasswordError by remember { mutableStateOf<String?>(null) }
+    var confirmError by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (busy && form == null) {
+            CircularProgressIndicator()
+        }
+        OutlinedTextField(
+            value = current,
+            onValueChange = {
+                current = it
+                currentError = null
+            },
+            label = { Text("Текущий пароль") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            isError = currentError != null,
+            supportingText = currentError?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = newPassword,
+            onValueChange = {
+                newPassword = it
+                newPasswordError = null
+            },
+            label = { Text("Новый пароль") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            isError = newPasswordError != null,
+            supportingText = newPasswordError?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = confirm,
+            onValueChange = {
+                confirm = it
+                confirmError = null
+            },
+            label = { Text("Подтверждение пароля") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            isError = confirmError != null,
+            supportingText = confirmError?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = {
+                currentError = null
+                newPasswordError = null
+                confirmError = null
+                when {
+                    newPassword.length < 6 ->
+                        newPasswordError = "Пароль не должен быть меньше 6 символов"
+
+                    newPassword != confirm -> confirmError = "Пароли не совпадают"
+                    current != currentSessionPassword -> currentError = "Неверный пароль"
+                    else -> onSubmit(current, newPassword, confirm)
+                }
+            },
+            enabled = !busy && form != null &&
+                current.isNotBlank() && newPassword.isNotBlank() && confirm.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Сменить")
+        }
+        message?.let {
+            Text(text = it, color = MaterialTheme.colorScheme.error)
+        }
+        // Форма не загрузилась: без неё смена пароля невозможна, поэтому
+        // предлагаем повторить загрузку, а не оставляем поля «мёртвыми».
+        if (form == null && !busy && message != null) {
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TariffChangeContent() {
+    val context = LocalContext.current
+    val textStyle = MaterialTheme.typography.labelLarge
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            // При крупном шрифте/маленьком экране кнопка «звоните» внизу
+            // уезжала за пределы экрана: как остальные подэкраны, прокручиваем.
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Если Вы решили изменить тариф, но не знаете какой выбрать — воспользуйтесь ",
+                style = textStyle,
+            )
+            Button(
+                onClick = { openExternalUrl(context, TARIFF_SELECTOR_URL) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(text = "подбором тарифов", style = textStyle)
+            }
+        }
+        // Одна пустая строка для воздушности между блоками.
+        Text(text = "", style = textStyle)
+        Text(
+            text = "Смена тарифного плана осуществляется только при наличии технической возможности",
+            style = textStyle,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "Чтобы оставить заявку ", style = textStyle)
+            Button(
+                onClick = { openDialer(context, SupportLinks.PHONE) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(text = "звоните", style = textStyle)
+            }
+        }
+    }
+}
+
+private enum class HomeSubScreen {
+    PAY, PROMISED, HISTORY, PASSWORD, TARIFF, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE
+}
+
+/** Подпись нижней вкладки: всегда одна строка и одна высота у всех кнопок. */
+@Composable
+private fun TabLabel(text: String) {
+    Text(
+        text = text,
+        // Шесть вкладок делят ширину экрана на равные колонки, и стандартный
+        // кегль не оставляет запаса: «Платежи», «Новости» и «Помощь» переносились
+        // на две строки, из-за чего кнопки стояли на разной высоте. Уменьшенный
+        // кегль даёт запас при увеличенном системном шрифте, а мягкий перенос
+        // запрещён — подпись физически не может встать в две строки.
+        style = TextStyle(fontSize = 11.5.sp),
+        maxLines = 1,
+        softWrap = false,
+        // Внутренние отступы NavigationBarItem сужают слот подписи: при крупном
+        // системном шрифте текст в нём обрезался по краю. requiredWidth снимает
+        // это ограничение — подпись центрируется в своей колонке целиком,
+        // без переноса и без обрезки.
+        modifier = Modifier.requiredWidth(IntrinsicSize.Min),
+        overflow = TextOverflow.Visible,
+    )
+}
+
+@Composable
+fun HomeScreen(
+    padding: PaddingValues,
+    vm: VidikonViewModel,
+    initialTab: HomeTab = HomeTab.Balance,
+    tabRequestVersion: Int = 0,
+    onTabRequestConsumed: () -> Unit = {},
+    notificationPreferences: NotificationPreferences,
+    onNotificationPreferencesChange: (NotificationPreferences) -> Unit,
+    onPasswordChanged: (String) -> Unit,
+    securityStore: SecurityStore,
+    securitySettings: SecuritySettings,
+    onSecurityChanged: () -> Unit,
+    onWipeAll: () -> Unit,
+) {
+    var tab by rememberSaveable(
+        stateSaver = Saver<HomeTab, String>(
+            save = { it.name },
+            restore = { name ->
+                runCatching { HomeTab.valueOf(name) }.getOrDefault(HomeTab.Balance)
+            },
+        ),
+    ) { mutableStateOf(initialTab) }
+    var subScreen by rememberSaveable(
+        stateSaver = Saver<HomeSubScreen?, String>(
+            save = { it?.name },
+            restore = { name ->
+                name?.let { runCatching { HomeSubScreen.valueOf(it) }.getOrNull() }
+            },
+        ),
+    ) { mutableStateOf<HomeSubScreen?>(null) }
+    var profilePanelOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf<Profile?>(null) }
+    val state = vm.uiState
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val canGoBack = remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    // WebView поддержки живёт, пока открыт кабинет: смена вкладки только
+    // отцепляет его от контейнера и возвращает обратно без перезагрузки формы.
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef.value?.let { view ->
+                view.stopLoading()
+                (view.parent as? ViewGroup)?.removeView(view)
+                // Форма поддержки может содержать персональные данные. При
+                // завершении сеанса не оставляем их в кэше, истории и DOM storage
+                // для следующего человека за этим устройством.
+                view.clearFormData()
+                view.clearHistory()
+                view.clearCache(true)
+                WebStorage.getInstance().deleteAllData()
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                view.destroy()
+            }
+            webViewRef.value = null
+        }
+    }
+
+    LaunchedEffect(state.successMessage) {
+        if (state.successMessage != null) {
+            delay(4_000)
+            vm.clearSuccessMessage()
+        }
+    }
+
+    // Тап по уведомлению при уже открытом приложении должен сменить вкладку
+    // и закрыть вложенный экран, даже если та же вкладка запрошена повторно.
+    // При первом показе вкладка уже равна initialTab; эффект нужен только
+    // для новых запросов, иначе поворот сбрасывал бы навигацию.
+    val handledTabVersion = rememberSaveable { mutableIntStateOf(tabRequestVersion) }
+    LaunchedEffect(tabRequestVersion) {
+        if (handledTabVersion.intValue == tabRequestVersion) return@LaunchedEffect
+        handledTabVersion.intValue = tabRequestVersion
+        tab = initialTab
+        subScreen = null
+        profilePanelOpen = false
+        // Запрос из уведомления применён: сбрасываем его, чтобы после выхода
+        // и повторного входа (без смерти процесса) не открывалась старая вкладка.
+        onTabRequestConsumed()
+    }
+
+    LaunchedEffect(state.savedProfiles.size) {
+        // «▼» существует только при двух и более профилях: не оставляем
+        // открытую панель после удаления предпоследнего.
+        if (state.savedProfiles.size < 2) profilePanelOpen = false
+    }
+
+    // Процесс мог быть убит на подэкране: rememberSaveable восстановил
+    // subScreen, но модель создана заново и данных в ней нет. Перезапрашиваем
+    // форму строго один раз за показ подэкрана. После ошибки повтор — только
+    // кнопкой «Повторить»: open* при сбое снимает busy и оставляет форму
+    // пустой, поэтому эффект с теми же ключами запускал бы запрос снова и
+    // снова, и каждый новый open* стирал сообщение об ошибке.
+    var loadAttemptedFor by remember { mutableStateOf<HomeSubScreen?>(null) }
+    LaunchedEffect(
+        subScreen,
+        state.loading,
+        state.profileBusy,
+        state.paymentBusy,
+        state.passwordChangeBusy,
+        state.voluntaryBusy,
+    ) {
+        val target = subScreen ?: return@LaunchedEffect
+        if (loadAttemptedFor == target) return@LaunchedEffect
+        val busy = when (target) {
+            HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
+            HomeSubScreen.PASSWORD -> state.passwordChangeBusy
+            HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
+            // У остальных подэкранов загружаемой формы нет.
+            else -> return@LaunchedEffect
+        }
+        val loaded = when (target) {
+            HomeSubScreen.PAY -> state.paymentForm != null
+            HomeSubScreen.PROMISED -> state.promisedInfo != null
+            HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
+            else -> state.voluntaryForm != null
+        }
+        if (loaded) return@LaunchedEffect
+        // Запрос уже в полёте: его запустило действие пользователя (кнопка
+        // «Оплатить» и т.п.). Эффект лишь запоминает попытку, чтобы не
+        // повторять её после ошибки.
+        if (busy) {
+            loadAttemptedFor = target
+            return@LaunchedEffect
+        }
+        // Другая операция сессии ещё не завершилась: open* отклонил бы запрос.
+        // Когда она завершится, ключи эффекта изменятся и попытка состоится.
+        if (state.loading || state.profileBusy) return@LaunchedEffect
+        loadAttemptedFor = target
+        when (target) {
+            HomeSubScreen.PAY -> vm.openPaymentForm(state.paymentSuggestedSum)
+            HomeSubScreen.PROMISED -> vm.openPromisedPayment()
+            HomeSubScreen.PASSWORD -> vm.openPasswordChange()
+            HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
+            else -> Unit
+        }
+    }
+
+    val closeSubScreen: () -> Unit = {
+        // Пока запрос в полёте, «Назад» только скрыл бы экран: busy остался бы
+        // висеть, а поздний ответ изменил бы уже другой экран.
+        val busy = state.paymentBusy || state.passwordChangeBusy || state.voluntaryBusy
+        if (!busy) {
+            if (subScreen == HomeSubScreen.ADD_PROFILE) vm.clearProfileMessage()
+            subScreen = null
+            vm.closePayment()
+            vm.closeVoluntaryBlock()
+        }
+    }
+
+    BackHandler(
+        enabled = profilePanelOpen || subScreen != null ||
+            (tab == HomeTab.Support && canGoBack.value),
+    ) {
+        if (profilePanelOpen) {
+            profilePanelOpen = false
+        } else if (subScreen != null) {
+            // Во время отправки платежа/смены пароля «Назад» игнорируется.
+            closeSubScreen()
+        } else {
+            webViewRef.value?.goBack()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.loadAll()
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            if (subScreen == null) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = tab == HomeTab.Balance,
+                        onClick = {
+                            tab = HomeTab.Balance
+                            profilePanelOpen = false
+                        },
+                        icon = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
+                        label = { TabLabel(stringResource(R.string.tab_balance)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == HomeTab.Payments,
+                        onClick = {
+                            tab = HomeTab.Payments
+                            profilePanelOpen = false
+                        },
+                        icon = { Icon(Icons.Default.List, contentDescription = null) },
+                        label = { TabLabel(stringResource(R.string.tab_payments)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == HomeTab.Services,
+                        onClick = {
+                            tab = HomeTab.Services
+                            profilePanelOpen = false
+                        },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { TabLabel(stringResource(R.string.tab_services)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == HomeTab.Notifications,
+                        onClick = {
+                            tab = HomeTab.Notifications
+                            profilePanelOpen = false
+                        },
+                        icon = { Icon(Icons.Default.Notifications, contentDescription = null) },
+                        label = { TabLabel(stringResource(R.string.tab_notifications)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == HomeTab.Security,
+                        onClick = {
+                            tab = HomeTab.Security
+                            profilePanelOpen = false
+                        },
+                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        label = { TabLabel(stringResource(R.string.tab_security)) },
+                    )
+                    NavigationBarItem(
+                        selected = tab == HomeTab.Support,
+                        onClick = {
+                            tab = HomeTab.Support
+                            profilePanelOpen = false
+                        },
+                        icon = { Icon(Icons.Default.Email, contentDescription = null) },
+                        label = { TabLabel(stringResource(R.string.tab_support)) },
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .padding(innerPadding)
+                .padding(padding)
+                .fillMaxSize(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeHeader(
+                    showProfileActions = subScreen == null && tab == HomeTab.Balance,
+                    profileCount = state.savedProfiles.size,
+                    canAddProfile = state.savedProfiles.size < ProfileRules.MAX_PROFILES,
+                    panelOpen = profilePanelOpen,
+                    busy = state.profileBusy || state.loading,
+                    onAddProfile = {
+                        profilePanelOpen = false
+                        vm.clearProfileMessage()
+                        subScreen = HomeSubScreen.ADD_PROFILE
+                    },
+                    onTogglePanel = { profilePanelOpen = !profilePanelOpen },
+                    onLogout = { confirmLogout = true },
+                )
+                if (subScreen == null) {
+                val successMessage = state.successMessage
+                if (successMessage != null) {
+                    Text(
+                        text = successMessage,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                val profileMessage = state.profileMessage
+                if (profileMessage != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = profileMessage,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                val errorMessage = state.message
+                if (errorMessage != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = errorMessage,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(12.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            TextButton(onClick = { vm.clearMessage() }) {
+                                Text("Скрыть")
+                            }
+                        }
+                    }
+                }
+                // Адрес подключения приходит из account/vgroups вместе с данными услуги.
+                val connectionAddress = state.accounts
+                    .mapNotNull { account -> account.address?.takeIf { it.isNotBlank() } }
+                    .firstOrNull()
+                if (tab == HomeTab.Balance && state.savedProfiles.size < 2) {
+                    val activeProfile = state.savedProfiles
+                        .firstOrNull { it.id == state.activeProfileId }
+                    val contract = activeProfile?.contract?.takeIf { it.isNotBlank() }
+                        ?: state.sessionLogin?.takeIf { it.isNotBlank() }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val fio = state.profile?.fio?.takeIf { it.isNotBlank() }
+                            ?: activeProfile?.fio?.takeIf { it.isNotBlank() }
+                        if (fio != null) {
+                            Text(
+                                text = fio,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (contract != null) {
+                            Text(
+                                text = "Договор: $contract",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val phone = state.profile?.phone?.takeIf { it.isNotBlank() }
+                            ?: activeProfile?.phone?.takeIf { it.isNotBlank() }
+                        if (phone != null) {
+                            Text(
+                                text = phone,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val address = connectionAddress?.takeIf { it.isNotBlank() }
+                            ?: state.profile?.address?.takeIf { it.isNotBlank() }
+                            ?: activeProfile?.address?.takeIf { it.isNotBlank() }
+                        if (address != null) {
+                            Text(
+                                text = address,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (connectionAddress == null) {
+                            val addressDetail = state.profile?.addressDetail
+                            if (!addressDetail.isNullOrBlank()) {
+                                Text(
+                                    text = addressDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                val title = when (tab) {
+                    HomeTab.Balance -> stringResource(R.string.balance_title)
+                    HomeTab.Payments -> stringResource(R.string.payments_title)
+                    HomeTab.Services -> stringResource(R.string.services_title)
+                    HomeTab.Notifications -> stringResource(R.string.notifications_title)
+                    HomeTab.Support -> stringResource(R.string.support_title)
+                    HomeTab.Security -> stringResource(R.string.security_title)
+                }
+                Text(text = title, style = MaterialTheme.typography.headlineSmall)
+
+                when (tab) {
+                    HomeTab.Balance -> if (state.savedProfiles.size >= 2) {
+                        BalancePagerContent(
+                            profiles = state.savedProfiles,
+                            activeId = state.activeProfileId,
+                            liveBalance = state.balance,
+                            liveAccounts = state.accounts,
+                            liveProfile = state.profile,
+                            liveAddress = connectionAddress,
+                            busy = state.profileBusy || state.loading,
+                            onSwitch = { profileId -> vm.switchProfile(profileId) },
+                            onTopUp = { suggestedSum ->
+                                vm.openPaymentForm(suggestedSum)
+                                subScreen = HomeSubScreen.PAY
+                            },
+                        )
+                    } else {
+                        // На маленьком экране/крупном шрифте блок прогноза
+                        // и кнопка «Пополнить» должны прокручиваться.
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            BalanceContent(
+                                balance = state.balance,
+                                accounts = state.accounts,
+                                onTopUp = { suggestedSum ->
+                                    vm.openPaymentForm(suggestedSum)
+                                    subScreen = HomeSubScreen.PAY
+                                },
+                            )
+                        }
+                    }
+                    HomeTab.Payments -> PaymentsContent(
+                        onPay = {
+                            vm.openPaymentForm(null)
+                            subScreen = HomeSubScreen.PAY
+                        },
+                        onPromised = {
+                            vm.openPromisedPayment()
+                            subScreen = HomeSubScreen.PROMISED
+                        },
+                        onHistory = { subScreen = HomeSubScreen.HISTORY },
+                    )
+                    HomeTab.Services -> ServicesContent(
+                        accounts = state.accounts,
+                        onChangePassword = {
+                            vm.openPasswordChange()
+                            subScreen = HomeSubScreen.PASSWORD
+                        },
+                        onTariffChange = { subScreen = HomeSubScreen.TARIFF },
+                        onVoluntaryBlock = {
+                            vm.openVoluntaryBlock()
+                            subScreen = HomeSubScreen.VOLUNTARY
+                        },
+                    )
+                    HomeTab.Notifications -> NotificationsContent(
+                        vkPosts = state.vkPosts,
+                        loaded = state.vkLoaded,
+                        onOpenSettings = { subScreen = HomeSubScreen.NOTIFICATION_SETTINGS },
+                    )
+                    HomeTab.Support -> SupportContent(
+                        webView = webViewRef.value,
+                        profileKey = state.activeProfileId,
+                        onWebViewCreated = { webViewRef.value = it },
+                        onCanGoBackChanged = { canGoBack.value = it },
+                    )
+                    HomeTab.Security -> Box(modifier = Modifier.weight(1f)) {
+                        SecurityContent(
+                            store = securityStore,
+                            settings = securitySettings,
+                            onSettingsChanged = onSecurityChanged,
+                            onWipeAll = onWipeAll,
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = {
+                            closeSubScreen()
+                        },
+                        // Стрелка и подпись — одна кнопка. Кегль подписи совпадает
+                        // с заголовком экрана, стрелка крупнее и центрируется по слову.
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Тонкая стрелка рисуется вручную: готовый иконный
+                            // глиф жирнее прежнего «←», а Canvas даёт похожую
+                            // толщину штриха и точное центрирование по слову.
+                            val arrowColor = LocalContentColor.current
+                            Canvas(modifier = Modifier.size(12.dp)) {
+                                val w = size.width
+                                val h = size.height
+                                val y = h / 2f
+                                val stroke = 1.3.dp.toPx()
+                                val head = w * 0.34f
+                                drawLine(
+                                    color = arrowColor,
+                                    start = Offset(w * 0.96f, y),
+                                    end = Offset(w * 0.04f, y),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = arrowColor,
+                                    start = Offset(w * 0.04f, y),
+                                    end = Offset(w * 0.04f + head, y - head * 0.72f),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = arrowColor,
+                                    start = Offset(w * 0.04f, y),
+                                    end = Offset(w * 0.04f + head, y + head * 0.72f),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                            Text(
+                                text = "Назад",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (subScreen) {
+                            HomeSubScreen.PAY -> "Оплата"
+                            HomeSubScreen.PROMISED -> "Обещанный платеж"
+                            HomeSubScreen.HISTORY -> stringResource(R.string.payment_history_title)
+                            HomeSubScreen.PASSWORD -> "Изменение пароля"
+                            HomeSubScreen.TARIFF -> "Смена тарифного плана"
+                            HomeSubScreen.NOTIFICATION_SETTINGS -> "Настройка рассылок"
+                            HomeSubScreen.VOLUNTARY -> "Добровольная блокировка"
+                            HomeSubScreen.ADD_PROFILE -> "Добавить новый договор"
+                            null -> ""
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                when (subScreen) {
+                    HomeSubScreen.PAY -> PaymentFormContent(
+                        form = state.paymentForm,
+                        suggestedSum = state.paymentSuggestedSum,
+                        busy = state.paymentBusy,
+                        message = state.paymentMessage,
+                        messageSuccess = state.paymentMessageSuccess,
+                        onSubmit = { sum, email ->
+                            vm.submitPayment(sum, email) { url ->
+                                openExternalUrl(context, url)
+                                // Форма уже создала платёжную сессию: закрываем её,
+                                // чтобы случайный повторный тап не создал вторую.
+                                // Только если пользователь не успел открыть другой
+                                // подэкран: поздний ответ не должен его закрывать.
+                                if (subScreen == HomeSubScreen.PAY) {
+                                    subScreen = null
+                                    vm.closePayment()
+                                }
+                            }
+                        },
+                        onRetry = { vm.openPaymentForm(state.paymentSuggestedSum) },
+                    )
+                    HomeSubScreen.PROMISED -> PromisedPaymentContent(
+                        info = state.promisedInfo,
+                        busy = state.paymentBusy,
+                        message = state.paymentMessage,
+                        success = state.paymentMessageSuccess,
+                        onSubmit = { sum -> vm.submitPromisedPayment(sum) },
+                        onRetry = { vm.openPromisedPayment() },
+                    )
+                    HomeSubScreen.HISTORY -> PaymentHistoryContent(
+                        items = state.payments,
+                        promisedItems = state.promisedPayments,
+                        from = state.periodFrom,
+                        to = state.periodTo,
+                        onShow = { from, to -> vm.setPeriod(from, to) },
+                    )
+                    HomeSubScreen.PASSWORD -> PasswordChangeContent(
+                        form = state.passwordChangeForm,
+                        busy = state.passwordChangeBusy,
+                        message = state.passwordChangeMessage,
+                        currentSessionPassword = state.sessionPassword.orEmpty(),
+                        onSubmit = { current, newPassword, confirm ->
+                            vm.changePasswordInSession(current, newPassword, confirm) { changedPassword ->
+                                onPasswordChanged(changedPassword)
+                                // Поздний ответ не должен закрывать другой экран.
+                                if (subScreen == HomeSubScreen.PASSWORD) subScreen = null
+                            }
+                        },
+                        onRetry = { vm.openPasswordChange() },
+                    )
+                    HomeSubScreen.TARIFF -> TariffChangeContent()
+                    HomeSubScreen.ADD_PROFILE -> AddProfileContent(
+                        busy = state.profileBusy,
+                        message = state.profileMessage,
+                        onSubmit = { login, password -> vm.addProfile(login, password) },
+                        onDone = {
+                            vm.clearProfileMessage()
+                            subScreen = null
+                        },
+                        onEdit = vm::clearProfileMessage,
+                    )
+                    HomeSubScreen.NOTIFICATION_SETTINGS -> NotificationSettingsContent(
+                        preferences = notificationPreferences,
+                        onPreferencesChange = onNotificationPreferencesChange,
+                    )
+                    HomeSubScreen.VOLUNTARY -> VoluntaryBlockContent(
+                        form = state.voluntaryForm,
+                        preview = state.voluntaryPreview,
+                        busy = state.voluntaryBusy,
+                        message = state.voluntaryMessage,
+                        completed = state.voluntaryCompleted,
+                        onSubmit = { startDate, endDate, days ->
+                            vm.submitVoluntaryBlock(startDate, endDate, days)
+                        },
+                        onConfirm = { vm.confirmVoluntaryBlock() },
+                        onDismissPreview = { vm.dismissVoluntaryPreview() },
+                        onRetry = { vm.openVoluntaryBlock() },
+                    )
+                    null -> Unit
+                }
+            }
+            }
+
+            AnimatedVisibility(
+                visible = profilePanelOpen && subScreen == null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                        ) { profilePanelOpen = false },
+                )
+            }
+            AnimatedVisibility(
+                visible = profilePanelOpen && subScreen == null,
+                modifier = Modifier.align(Alignment.TopCenter),
+                enter = slideInVertically(
+                    animationSpec = tween(240),
+                    initialOffsetY = { -it },
+                ) + fadeIn(animationSpec = tween(240)),
+                exit = slideOutVertically(
+                    animationSpec = tween(240),
+                    targetOffsetY = { -it },
+                ) + fadeOut(animationSpec = tween(240)),
+            ) {
+                ProfilePanel(
+                    profiles = state.savedProfiles,
+                    activeId = state.activeProfileId,
+                    busy = state.profileBusy || state.loading,
+                    onSelect = { profile ->
+                        profilePanelOpen = false
+                        vm.switchProfile(profile.id)
+                    },
+                    onRemove = { profile -> pendingRemoval = profile },
+                    onClose = { profilePanelOpen = false },
+                )
+            }
+        }
+    }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("Выйти из всех профилей?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmLogout = false
+                        profilePanelOpen = false
+                        onWipeAll()
+                    },
+                ) {
+                    Text("Выйти")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+
+    pendingRemoval?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text("Удалить абонента?") },
+            text = {
+                Text(
+                    listOfNotNull(
+                        profile.contract?.takeIf { it.isNotBlank() } ?: profile.login,
+                        profile.address?.takeIf { it.isNotBlank() },
+                    ).joinToString("\n"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemoval = null
+                        if (profile.id == state.activeProfileId) profilePanelOpen = false
+                        vm.removeProfile(profile.id)
+                    },
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoval = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HomeHeader(
+    showProfileActions: Boolean,
+    profileCount: Int,
+    canAddProfile: Boolean,
+    panelOpen: Boolean,
+    busy: Boolean,
+    onAddProfile: () -> Unit,
+    onTogglePanel: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showProfileActions) {
+            // «+» открывает вход второго абонента; на других вкладках его нет.
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                TextButton(
+                    onClick = onAddProfile,
+                    enabled = !busy && canAddProfile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.semantics {
+                            contentDescription = if (canAddProfile) {
+                                "Добавить договор"
+                            } else {
+                                "Достигнут лимит договоров"
+                            }
+                        },
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Переключатель списка появляется только при двух и более профилях.
+                if (profileCount >= 2) {
+                    val rotation by animateFloatAsState(
+                        targetValue = if (panelOpen) 180f else 0f,
+                    )
+                    IconButton(onClick = onTogglePanel, enabled = !busy) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = if (panelOpen) {
+                                "Скрыть список абонентов"
+                            } else {
+                                "Список абонентов"
+                            },
+                            modifier = Modifier.rotate(rotation),
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                TextButton(onClick = onLogout, enabled = !busy) {
+                    Text("Выйти")
+                }
+            }
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(onClick = onLogout, enabled = !busy) {
+                Text("Выйти")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfilePanel(
+    profiles: List<Profile>,
+    activeId: String?,
+    busy: Boolean,
+    onSelect: (Profile) -> Unit,
+    onRemove: (Profile) -> Unit,
+    onClose: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            // Панель выезжает под шапкой, не закрывая треугольник и «Выйти».
+            .padding(top = 48.dp, start = 8.dp, end = 8.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) { },
+        shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+    ) {
+        Column {
+            // Ручка для закрытия свайпом вверх: вертикальные жесты не мешают
+            // прокрутке самого списка.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp)
+                    .pointerInput(Unit) {
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onVerticalDrag = { _, dragAmount -> total += dragAmount },
+                            onDragEnd = {
+                                if (total < -40f) onClose()
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                            shape = RoundedCornerShape(2.dp),
+                        ),
+                )
+            }
+            LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                items(profiles, key = { it.id }) { profile ->
+                    ProfilePanelRow(
+                        profile = profile,
+                        active = profile.id == activeId,
+                        busy = busy,
+                        onClick = { onSelect(profile) },
+                        onRemove = { onRemove(profile) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfilePanelRow(
+    profile: Profile,
+    active: Boolean,
+    busy: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !busy, onClick = onClick)
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = profile.contract?.takeIf { it.isNotBlank() } ?: profile.login,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!profile.phone.isNullOrBlank()) {
+                Text(
+                    text = profile.phone,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = profile.address?.takeIf { it.isNotBlank() }
+                    ?: "Адрес подключения не загружен",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = profileBalanceText(profile),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (active) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Активный",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            TextButton(
+                onClick = onRemove,
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = "Удалить",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+private fun profileBalanceText(profile: Profile): String {
+    val balance = profile.balance?.takeIf { it.isNotBlank() }
+        ?: return "Баланс не загружен"
+    val currency = profile.currency?.takeIf { it.isNotBlank() }
+    return listOf(balance, currency).filterNotNull().joinToString(" ")
+}
+
+@Composable
+private fun AddProfileContent(
+    busy: Boolean,
+    message: String?,
+    onSubmit: (String, String) -> Unit,
+    onDone: () -> Unit,
+    onEdit: () -> Unit = {},
+) {
+    var login by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
+
+    // Успешное добавление переключает активный профиль и не оставляет
+    // сообщения об ошибке — тогда экран закрывается сам. После ошибки
+    // сбрасываем submitted: иначе первое же редактирование поля (оно чистит
+    // сообщение) выглядело бы как успех и закрывало экран.
+    LaunchedEffect(busy, message, submitted) {
+        if (!submitted || busy) return@LaunchedEffect
+        if (message != null) {
+            submitted = false
+        } else {
+            onDone()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        OutlinedTextField(
+            value = login,
+            onValueChange = {
+                login = it
+                onEdit()
+            },
+            label = { Text(stringResource(R.string.login_hint)) },
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = {
+                password = it
+                onEdit()
+            },
+            label = { Text(stringResource(R.string.password_hint)) },
+            singleLine = true,
+            enabled = !busy,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = {
+                submitted = true
+                onSubmit(login, password)
+            },
+            enabled = !busy && login.isNotBlank() && password.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Добавить")
+        }
+        if (busy) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Проверяем данные кабинета…",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (message != null) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Карусель абонентов на вкладке «Баланс». Листается свайпами и короткими
+ * стрелками; активная страница показывает живые данные, соседние — снимки.
+ * Пока идёт переключение, жесты и кнопки заблокированы.
+ */
+@Composable
+private fun BalancePagerContent(
+    profiles: List<Profile>,
+    activeId: String?,
+    liveBalance: BalanceResponse?,
+    liveAccounts: List<ServiceAccount>,
+    liveProfile: ProfileInfo?,
+    liveAddress: String?,
+    busy: Boolean,
+    onSwitch: (String) -> Boolean,
+    onTopUp: (String?) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val initialPage = profiles.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { profiles.size },
+    )
+    val currentProfiles by rememberUpdatedState(profiles)
+    val currentActiveId by rememberUpdatedState(activeId)
+
+    // Активный профиль мог смениться из списка, уведомления или из-за ошибки
+    // переключения — возвращаем карусель на фактически активную страницу.
+    LaunchedEffect(activeId, busy, profiles.size) {
+        if (busy) return@LaunchedEffect
+        val target = profiles.indexOfFirst { it.id == activeId }
+        if (target >= 0 && pagerState.currentPage != target) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+
+    // Профиль меняем только после того, как пользователь сам долистал карусель.
+    // Смена activeId извне не должна приниматься за жест: иначе программное
+    // переключение запускало бы обратный вход в прежний профиль.
+    val dragging by pagerState.interactionSource.collectIsDraggedAsState()
+    var wasDragged by remember { mutableStateOf(false) }
+    LaunchedEffect(dragging) {
+        if (dragging) {
+            wasDragged = true
+            return@LaunchedEffect
+        }
+        if (!wasDragged) return@LaunchedEffect
+        wasDragged = false
+        // Ждём окончания инерции, чтобы взять итоговую страницу.
+        snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+        val target = currentProfiles.getOrNull(pagerState.settledPage)
+            ?: return@LaunchedEffect
+        if (target.id != currentActiveId && !onSwitch(target.id)) {
+            // Переключение не началось (занято/профиль исчез) — возвращаем
+            // карусель на фактически активную страницу.
+            val back = currentProfiles.indexOfFirst { it.id == currentActiveId }
+            if (back >= 0) pagerState.animateScrollToPage(back)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = {
+                    val targetIndex = pagerState.currentPage - 1
+                    if (targetIndex >= 0) {
+                        val target = profiles.getOrNull(targetIndex)
+                        scope.launch { pagerState.animateScrollToPage(targetIndex) }
+                        if (target != null && target.id != activeId &&
+                            !onSwitch(target.id)
+                        ) {
+                            val back = profiles.indexOfFirst { it.id == activeId }
+                            if (back >= 0) scope.launch { pagerState.animateScrollToPage(back) }
+                        }
+                    }
+                },
+                enabled = !busy && pagerState.currentPage > 0,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = "Предыдущий абонент",
+                )
+            }
+            Text(
+                text = "${pagerState.currentPage + 1} из ${profiles.size}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            IconButton(
+                onClick = {
+                    val targetIndex = pagerState.currentPage + 1
+                    val target = profiles.getOrNull(targetIndex)
+                    if (target != null) {
+                        scope.launch { pagerState.animateScrollToPage(targetIndex) }
+                        if (target.id != activeId && !onSwitch(target.id)) {
+                            val back = profiles.indexOfFirst { it.id == activeId }
+                            if (back >= 0) scope.launch { pagerState.animateScrollToPage(back) }
+                        }
+                    }
+                },
+                enabled = !busy && pagerState.currentPage < profiles.lastIndex,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Следующий абонент",
+                )
+            }
+        }
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            // По умолчанию страницы центрируются по вертикали, из-за чего карточка
+            // абонента уезжает вниз и между стрелками и данными появляется пустота.
+            verticalAlignment = Alignment.Top,
+            userScrollEnabled = !busy,
+            pageSpacing = 12.dp,
+            key = { index -> profiles.getOrNull(index)?.id ?: index },
+        ) { page ->
+            val profile = profiles.getOrNull(page) ?: return@HorizontalPager
+            if (profile.id == activeId) {
+                LiveBalancePage(
+                    profile = profile,
+                    liveProfile = liveProfile,
+                    liveAddress = liveAddress,
+                    balance = liveBalance,
+                    accounts = liveAccounts,
+                    onTopUp = onTopUp,
+                )
+            } else {
+                SnapshotBalancePage(profile = profile)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveBalancePage(
+    profile: Profile,
+    liveProfile: ProfileInfo?,
+    liveAddress: String?,
+    balance: BalanceResponse?,
+    accounts: List<ServiceAccount>,
+    onTopUp: (String?) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val fio = liveProfile?.fio?.takeIf { it.isNotBlank() } ?: profile.fio
+        if (!fio.isNullOrBlank()) {
+            Text(
+                text = fio,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val contract = profile.contract?.takeIf { it.isNotBlank() } ?: profile.login
+        if (contract.isNotBlank()) {
+            Text(
+                text = "Договор: $contract",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        // Для активной страницы телефон приходит из кабинета, но при
+        // переключении/офлайне показываем сохранённый — как у остальных.
+        val phone = liveProfile?.phone?.takeIf { it.isNotBlank() } ?: profile.phone
+        if (!phone.isNullOrBlank()) {
+            Text(
+                text = phone,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val address = liveAddress?.takeIf { it.isNotBlank() } ?: profile.address
+        if (!address.isNullOrBlank()) {
+            Text(
+                text = address,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BalanceContent(
+            balance = balance,
+            accounts = accounts,
+            onTopUp = onTopUp,
+        )
+    }
+}
+
+@Composable
+private fun SnapshotBalancePage(profile: Profile) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!profile.fio.isNullOrBlank()) {
+            Text(
+                text = profile.fio,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val contract = profile.contract?.takeIf { it.isNotBlank() } ?: profile.login
+        if (contract.isNotBlank()) {
+            Text(
+                text = "Договор: $contract",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!profile.phone.isNullOrBlank()) {
+            Text(
+                text = profile.phone,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!profile.address.isNullOrBlank()) {
+            Text(
+                text = profile.address,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = profile.balance?.takeIf { it.isNotBlank() } ?: "—",
+                    style = MaterialTheme.typography.displaySmall,
+                )
+                Text(
+                    text = profile.currency.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        Text(
+            text = if (profile.updatedAt > 0L) {
+                val formatted = remember(profile.updatedAt) {
+                    SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                        .format(java.util.Date(profile.updatedAt))
+                }
+                "Сохранённые данные от $formatted. Баланс обновится после переключения."
+            } else {
+                "Сохранённые данные. Баланс обновится после переключения."
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+fun BalanceContent(
+    balance: ru.vidikon.lk.data.BalanceResponse?,
+    accounts: List<ru.vidikon.lk.data.ServiceAccount>,
+    onTopUp: (String?) -> Unit,
+) {
+    val balanceValue = parseMoney(balance?.balance)
+    val rent = accounts.mapNotNull { parseMoney(it.rent) }.filter { it > 0 }.sum()
+    val showForecast = balanceValue != null && rent > 0
+    val current = balanceValue ?: 0.0
+    val suggestedSum = if (showForecast && current + 0.005 < rent) {
+        amountInput(rent - current)
+    } else {
+        null
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = balance?.balance ?: "—",
+                    style = MaterialTheme.typography.displaySmall,
+                )
+                Text(
+                    text = balance?.currency ?: "",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        // Та же компактная кнопка, что «Чат в Telegram» в поддержке;
+        // открывает ту же форму оплаты, что кнопка «Оплатить».
+        Button(
+            onClick = { onTopUp(suggestedSum) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(text = "Пополнить", style = MaterialTheme.typography.bodySmall)
+        }
+        if (showForecast) {
+            val days = daysUntilNextCharge()
+            val enough = current + 0.005 >= rent
+            Column(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Следующее списание через ${days} ${pluralDays(days)} на сумму ${formatRubles(rent)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = if (enough) {
+                        "Денег достаточно"
+                    } else {
+                        "Пополните счет на ${formatRubles(rent - current)}"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+}
+
+private fun daysUntilNextCharge(): Int {
+    val today = Calendar.getInstance()
+    val start = Calendar.getInstance().apply {
+        time = today.time
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val next = Calendar.getInstance().apply {
+        clear()
+        set(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1, 1)
+    }
+    val diff = next.timeInMillis - start.timeInMillis
+    return maxOf(1, Math.round(diff / 86_400_000.0).toInt())
+}
+
+private fun pluralDays(days: Int): String = when {
+    days % 10 == 1 && days % 100 != 11 -> "день"
+    days % 10 in 2..4 && days % 100 !in 12..14 -> "дня"
+    else -> "дней"
+}
+
+/** Проверка даты периода истории: ISO-вид и реальная календарная дата. */
+private fun isValidIsoDate(value: String): Boolean {
+    val match = Regex("""^(\d{4})-(\d{2})-(\d{2})$""").find(value) ?: return false
+    val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        isLenient = false
+        set(
+            match.groupValues[1].toInt(),
+            match.groupValues[2].toInt() - 1,
+            match.groupValues[3].toInt(),
+        )
+    }
+    return runCatching { calendar.time }.isSuccess
+}
+
+/** Значение для поля «Сумма платежа»: без валюты, с точкой как разделителем. */
+private fun amountInput(value: Double): String {
+    val rounded = Math.round(value * 100) / 100.0
+    return if (rounded % 1.0 == 0.0) {
+        rounded.toLong().toString()
+    } else {
+        String.format(Locale.ROOT, "%.2f", rounded)
+    }
+}
+
+@Composable
+fun PaymentsContent(
+    onPay: () -> Unit,
+    onPromised: () -> Unit,
+    onHistory: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(onClick = onPay, modifier = Modifier.fillMaxWidth()) {
+            Text("Оплатить")
+        }
+        Button(onClick = onPromised, modifier = Modifier.fillMaxWidth()) {
+            Text("Обещанный платеж")
+        }
+        Button(onClick = onHistory, modifier = Modifier.fillMaxWidth()) {
+            Text("История платежей")
+        }
+    }
+}
+
+@Composable
+fun PaymentHistoryContent(
+    items: List<Payment>,
+    promisedItems: List<Payment>,
+    from: String,
+    to: String,
+    onShow: (String, String) -> Unit,
+) {
+    // Период — часть состояния экрана: переживает поворот и синхронизируется
+    // с моделью, когда она меняет период (например, после входа).
+    var periodFrom by rememberSaveable(from) { mutableStateOf(from) }
+    var periodTo by rememberSaveable(to) { mutableStateOf(to) }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(text = "Период истории", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DateField(
+                        label = "От",
+                        value = periodFrom,
+                        modifier = Modifier.weight(1f),
+                        onSelect = { periodFrom = it },
+                    )
+                    DateField(
+                        label = "До",
+                        value = periodTo,
+                        modifier = Modifier.weight(1f),
+                        onSelect = { periodTo = it },
+                    )
+                }
+                Button(
+                    onClick = { onShow(periodFrom, periodTo) },
+                    enabled = isValidIsoDate(periodFrom) &&
+                        isValidIsoDate(periodTo) &&
+                        periodFrom <= periodTo,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Показать")
+                }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                Text(text = "История платежей", style = MaterialTheme.typography.titleSmall)
+            }
+            if (items.isEmpty()) {
+                item {
+                    Text(
+                        text = "Платежей не найдено",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            } else {
+                items(items) { payment ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "${payment.date.orEmpty()} — ${payment.amount.orEmpty()}",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(text = payment.status ?: "", style = MaterialTheme.typography.bodySmall)
+                            payment.method?.let { Text(text = it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+            }
+            item {
+                Text(text = "История обещанных платежей", style = MaterialTheme.typography.titleSmall)
+            }
+            if (promisedItems.isEmpty()) {
+                item {
+                    Text(
+                        text = "Обещанных платежей не найдено",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            } else {
+                items(promisedItems) { payment ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "${payment.date.orEmpty()} — ${payment.amount.orEmpty()}",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            payment.validUntil?.let {
+                                Text(text = "Действует до: $it", style = MaterialTheme.typography.bodySmall)
+                            }
+                            payment.fee?.let { Text(text = "Комиссия: $it", style = MaterialTheme.typography.bodySmall) }
+                            payment.operator?.let {
+                                Text(text = "Кто оформил: $it", style = MaterialTheme.typography.bodySmall)
+                            }
+                            payment.status?.let {
+                                Text(text = "Статус: $it", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DateField(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onSelect: (String) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = { text ->
+            if (text.length <= 10 && text.all { it.isDigit() || it == '-' }) onSelect(text)
+        },
+        label = { Text(label) },
+        singleLine = true,
+        modifier = modifier,
+        trailingIcon = {
+            IconButton(onClick = { showPicker = true }) {
+                Icon(Icons.Default.DateRange, contentDescription = "Выбрать дату")
+            }
+        },
+    )
+    if (showPicker) {
+        val state = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { millis ->
+                        val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+                        calendar.timeInMillis = millis
+                        onSelect(
+                            String.format(
+                                Locale.ROOT,
+                                "%04d-%02d-%02d",
+                                calendar.get(Calendar.YEAR),
+                                calendar.get(Calendar.MONTH) + 1,
+                                calendar.get(Calendar.DAY_OF_MONTH),
+                            ),
+                        )
+                    }
+                    showPicker = false
+                }) {
+                    Text("ОК")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text("Отмена")
+                }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+    }
+}
+
+@Composable
+fun PaymentFormContent(
+    form: PaymentFormInfo?,
+    suggestedSum: String? = null,
+    busy: Boolean,
+    message: String?,
+    messageSuccess: Boolean = false,
+    onSubmit: (String, String) -> Unit,
+    onRetry: () -> Unit = {},
+) {
+    if (form == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (message != null) {
+                Text(
+                    text = message,
+                    color = if (messageSuccess) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    textAlign = TextAlign.Center,
+                )
+                // После ошибки загрузка автоматически не повторяется:
+                // повтор — только по явному действию пользователя.
+                if (!messageSuccess && !busy) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(onClick = onRetry) {
+                        Text("Повторить")
+                    }
+                }
+            } else {
+                CircularProgressIndicator()
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Загружаем форму оплаты…",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        return
+    }
+    var sum by remember(form.agrmid, suggestedSum) {
+        mutableStateOf(suggestedSum ?: form.sum.orEmpty())
+    }
+    var email by remember(form.agrmid) { mutableStateOf("") }
+    val minAmount = form.minAmount ?: 10.0
+    val parsedSum = parseMoney(sum)
+    // Email для чека обязателен: без него кабинет не сможет отправить чек,
+    // поэтому пустое поле блокирует оплату. Введённый адрес проверяем сразу.
+    val emailTrimmed = email.trim()
+    val emailValid = Patterns.EMAIL_ADDRESS.matcher(emailTrimmed).matches()
+    val canPay = !form.agrmid.isNullOrBlank() &&
+        parsedSum != null && parsedSum > 0.0 && parsedSum >= minAmount &&
+        emailValid
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ReadOnlyField("Номер договора", form.agreement.orEmpty())
+        Text(
+            text = "Минимальная сумма: ${amountInput(minAmount)} руб.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(
+            value = sum,
+            onValueChange = { sum = it },
+            label = { Text("Сумма платежа") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Email для чека (обязательно)") },
+            singleLine = true,
+            isError = email.isNotBlank() && !emailValid,
+            supportingText = if (email.isNotBlank() && !emailValid) {
+                { Text("Введите корректный адрес электронной почты") }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        message?.let {
+            Text(
+                text = it,
+                color = if (messageSuccess) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
+            )
+        }
+        Button(
+            onClick = { onSubmit(sum, emailTrimmed) },
+            enabled = canPay && !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (busy) "Отправка…" else "Оплатить")
+        }
+    }
+}
+
+@Composable
+fun PromisedPaymentContent(
+    info: PromisedPaymentInfo?,
+    busy: Boolean,
+    message: String?,
+    success: Boolean = false,
+    onSubmit: (String) -> Unit,
+    onRetry: () -> Unit = {},
+) {
+    if (info == null) {
+        if (message != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = message,
+                    color = if (success) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    textAlign = TextAlign.Center,
+                )
+                // Автоповтор после ошибки не выполняется — только по кнопке.
+                if (!success && !busy) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(onClick = onRetry) {
+                        Text("Повторить")
+                    }
+                }
+            }
+        } else {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    var sum by remember(info.agrmid) { mutableStateOf(info.recommendedAmount.orEmpty()) }
+    val min = parseMoney(info.minAmount)
+    val max = parseMoney(info.maxAmount)
+    val parsedSum = parseMoney(sum)
+    val canPay = parsedSum != null && parsedSum > 0.0 &&
+        (min == null || parsedSum >= min) &&
+        (max == null || parsedSum <= max)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ReadOnlyField("Номер договора", info.agreement.orEmpty())
+        ReadOnlyField("Срок действия платежа", info.validUntil.orEmpty())
+        ReadOnlyField("Минимальная сумма платежа", info.minAmount.orEmpty())
+        ReadOnlyField("Максимальная сумма платежа", info.maxAmount.orEmpty())
+        info.fee?.takeIf { it > 0 }?.let { fee ->
+            Text(
+                text = "За подключение обещанного платежа будет списана плата: " +
+                    String.format(Locale.ROOT, "%.2f", fee) + " руб.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        OutlinedTextField(
+            value = sum,
+            onValueChange = { sum = it },
+            label = { Text("Сумма") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        message?.let {
+            Text(
+                text = it,
+                color = if (success) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
+            )
+        }
+        Button(
+            onClick = { onSubmit(sum) },
+            enabled = canPay && !busy && !success,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (busy) "Отправка…" else "Оплатить")
+        }
+    }
+}
+
+@Composable
+private fun ReadOnlyField(label: String, value: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = {},
+        label = { Text(label) },
+        readOnly = true,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VoluntaryBlockContent(
+    form: VoluntaryBlockForm?,
+    preview: VoluntaryBlockPreview?,
+    busy: Boolean,
+    message: String?,
+    completed: Boolean,
+    onSubmit: (String, String, Int) -> Unit,
+    onConfirm: () -> Unit,
+    onDismissPreview: () -> Unit,
+    onRetry: () -> Unit = {},
+) {
+    var startDate by remember { mutableStateOf("") }
+    var duration by remember { mutableIntStateOf(7) }
+    var showPeriodDialog by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(form?.startDate) {
+        startDate = form?.startDate.orEmpty()
+        duration = 7
+    }
+    // Кабинет разрешает начать блокировку с завтрашнего дня и не позже чем
+    // через 10 дней (minDate/maxDate его datepicker). Держим те же границы,
+    // чтобы не отправить заведомо неприемлемую дату.
+    val selectableStartDates = remember {
+        object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                val calendar = Calendar.getInstance()
+                val today = voluntaryStartDateMillis(
+                    String.format(
+                        Locale.ROOT,
+                        "%02d.%02d.%04d",
+                        calendar.get(Calendar.DAY_OF_MONTH),
+                        calendar.get(Calendar.MONTH) + 1,
+                        calendar.get(Calendar.YEAR),
+                    ),
+                ) ?: return true
+                return utcTimeMillis in
+                    (today + DAY_MILLIS)..(today + 10 * DAY_MILLIS)
+            }
+        }
+    }
+    val initialStartMillis = remember(form?.startDate) {
+        voluntaryStartDateMillis(form?.startDate.orEmpty())
+    }
+    // Состояние выбора следует за выбранной датой. Иначе повторное открытие
+    // picker подсвечивало дату из кабинета, и «ОК» без изменений молча
+    // возвращало её вместо выбора пользователя. Заодно после первой загрузки
+    // формы picker открывается на реальной дате начала, а не на «сегодня».
+    val selectedStartMillis = voluntaryStartDateMillis(startDate) ?: initialStartMillis
+    val datePickerState = key(selectedStartMillis) {
+        rememberDatePickerState(
+            initialSelectedDateMillis = selectedStartMillis,
+            selectableDates = selectableStartDates,
+        )
+    }
+    val endDate = voluntaryEndDate(startDate, duration)
+    // Отправляем только дату, которую примет кабинет: с завтрашнего дня
+    // и не позже чем через 10 дней (те же границы, что у datepicker сайта).
+    val startDateAllowed = voluntaryStartDateMillis(startDate)
+        ?.let { selectableStartDates.isSelectableDate(it) } == true
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (busy && form == null) {
+            CircularProgressIndicator()
+        }
+        if (!message.isNullOrBlank()) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+        }
+        // Форма не загрузилась: повторная попытка — только по кнопке.
+        if (form == null && !busy && !message.isNullOrBlank() && !completed) {
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+        }
+        form?.let { data ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(text = "Договор: ${data.agreement ?: data.agrmid.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
+                    Text(text = "Учётная запись: ${data.account ?: data.vgid.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
+                    if (!data.available.isNullOrBlank()) {
+                        Text(text = "Доступно блокировок: ${data.available}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (!data.period.isNullOrBlank()) {
+                        Text(text = "Период установки одной блокировки: ${data.period}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (!data.note.isNullOrBlank()) {
+                        Text(text = data.note, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = startDate,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Начало действия блокировки") },
+                trailingIcon = {
+                    IconButton(onClick = { showDatePicker = true }) {
+                        Icon(Icons.Default.DateRange, contentDescription = "Выбрать дату")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(text = "Период блокировки (дней):", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outline,
+                            shape = RoundedCornerShape(4.dp),
+                        )
+                        .clickable { showPeriodDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(text = duration.toString(), style = MaterialTheme.typography.bodyLarge)
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = "Выбрать период",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Text(text = "Конец действия блокировки: $endDate", style = MaterialTheme.typography.bodyMedium)
+            Text(text = "Будет израсходовано: 1 блокировка", style = MaterialTheme.typography.bodySmall)
+
+            Button(
+                onClick = { onSubmit(startDate, endDate, duration) },
+                enabled = !busy && startDateAllowed,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Назначить блокировку")
+            }
+
+            Text(
+                text = "Запланированные блокировки",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (data.scheduled.isEmpty()) {
+                Text(text = "Нет результатов.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                data.scheduled.forEach { block ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(text = "Учётная запись: ${block.account.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                            Text(text = "Действует с: ${block.from.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                            Text(text = "Действует по: ${block.to.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                            Text(text = "Состояние: ${block.state.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { startDate = voluntaryStartDate(it) }
+                    showDatePicker = false
+                }) { Text("ОК") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Отмена") }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showPeriodDialog) {
+        Dialog(onDismissRequest = { showPeriodDialog = false }) {
+            Card(shape = RoundedCornerShape(8.dp)) {
+                LazyColumn(modifier = Modifier.width(72.dp).heightIn(max = 600.dp)) {
+                    items((7..31).toList()) { days ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    duration = days
+                                    showPeriodDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(text = "$days", style = MaterialTheme.typography.bodyLarge)
+                            if (days == duration) {
+                                Icon(Icons.Default.Check, contentDescription = null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (preview != null) {
+        AlertDialog(
+            onDismissRequest = onDismissPreview,
+            title = { Text("Подтвердить активацию блокировки") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(text = "Договор: ${preview.agreement.orEmpty()}")
+                    Text(text = "Учётная запись: ${preview.account.orEmpty()}")
+                    Text(text = "Действует с: ${preview.from.orEmpty()}")
+                    Text(text = "Действует по: ${preview.to.orEmpty()}")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirm, enabled = !busy) { Text("Подтвердить") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissPreview) { Text("Отмена") }
+            },
+        )
+    }
+}
+
+@Composable
+fun ServicesContent(
+    accounts: List<ru.vidikon.lk.data.ServiceAccount>,
+    onChangePassword: () -> Unit,
+    onTariffChange: () -> Unit,
+    onVoluntaryBlock: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(onClick = onChangePassword, modifier = Modifier.fillMaxWidth()) {
+            Text("Изменение пароля")
+        }
+        Button(onClick = onTariffChange, modifier = Modifier.fillMaxWidth()) {
+            Text("Смена тарифного плана")
+        }
+        Button(onClick = onVoluntaryBlock, modifier = Modifier.fillMaxWidth()) {
+            Text("Добровольная блокировка")
+        }
+        if (accounts.isEmpty()) {
+            Text("Услуг не найдено", style = MaterialTheme.typography.bodyMedium)
+            return
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(accounts) { account ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        // Пустые поля кабинета не должны оставлять пустые строки
+                        // и «дыры» в карточке услуги.
+                        account.login?.takeIf { it.isNotBlank() }?.let {
+                            Text(text = it, style = MaterialTheme.typography.titleMedium)
+                        }
+                        account.tariff?.takeIf { it.isNotBlank() }?.let {
+                            Text(text = it, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        account.rent?.takeIf { it.isNotBlank() }?.let {
+                            Text(
+                                text = "Абонплата: $it",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        account.status?.takeIf { it.isNotBlank() }?.let {
+                            Text(text = it, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationToggle(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            },
+        )
+    }
+}
+
+@Composable
+fun NotificationSettingsContent(
+    preferences: NotificationPreferences,
+    onPreferencesChange: (NotificationPreferences) -> Unit,
+) {
+    val context = LocalContext.current
+    val batteryStore = remember { NotificationStateStore(context.applicationContext) }
+
+    val requestPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        // При отказе не выкидываем пользователя в системные настройки:
+        // переключатель просто остаётся выключенным, а кнопка ниже позволяет
+        // открыть настройки осознанно.
+        onPreferencesChange(preferences.copy(master = granted))
+        if (granted) {
+            requestBatteryExemptionOnce(context, batteryStore)
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var systemEnabled by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    // Пользователь может вернуться из системных настроек — перечитываем состояние.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val masterOn = preferences.master && systemEnabled
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Switch(
+                checked = masterOn,
+                onCheckedChange = { checked ->
+                    when {
+                        !checked -> onPreferencesChange(preferences.copy(master = false))
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED -> {
+                            requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        // Разрешение уже выдано, но уведомления выключены в системе:
+                        // повторный запрос разрешения ничего не покажет, нужен экран настроек.
+                        !systemEnabled -> openNotificationSettings(context)
+                        else -> {
+                            onPreferencesChange(preferences.copy(master = true))
+                            requestBatteryExemptionOnce(context, batteryStore)
+                        }
+                    }
+                },
+            )
+            Text(
+                text = "Получать уведомления",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.padding(start = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            NotificationToggle(
+                label = "Новости",
+                checked = masterOn && preferences.news,
+                enabled = masterOn,
+                onCheckedChange = { onPreferencesChange(preferences.copy(news = it)) },
+            )
+            NotificationToggle(
+                label = "Недостаточно средств на счете",
+                checked = masterOn && preferences.balance,
+                enabled = masterOn,
+                onCheckedChange = { onPreferencesChange(preferences.copy(balance = it)) },
+            )
+            NotificationToggle(
+                label = "Новые платежи",
+                checked = masterOn && preferences.payments,
+                enabled = masterOn,
+                onCheckedChange = { onPreferencesChange(preferences.copy(payments = it)) },
+            )
+        }
+        Button(
+            onClick = {
+                batteryExemptionIntent(context, once = false, batteryStore)
+                    ?.let { startBatteryExemption(context, it) }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = masterOn,
+        ) {
+            Text("Проверить уведомления")
+        }
+        Text(
+            text = "Если сообщения не приходят, нажмите здесь и подтвердите разрешение в системе",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+fun NotificationsContent(
+    vkPosts: List<ru.vidikon.lk.data.VkPost>,
+    loaded: Boolean,
+    onOpenSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Button(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                Text("Настройка рассылок")
+            }
+        }
+        item {
+            Text(
+                text = "Новости",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        if (vkPosts.isEmpty()) {
+            item {
+                Text(
+                    text = if (loaded) {
+                        "Новостей пока нет"
+                    } else {
+                        "Последние посты загружаются…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        } else {
+            items(vkPosts, key = { post -> post.id?.toString() ?: "${post.date}|${post.text.hashCode()}" }) { post ->
+                val annotated = buildAnnotatedString {
+                    append(post.text)
+                    post.links.forEach { link ->
+                        if (link.start >= 0 && link.end <= post.text.length && link.start < link.end) {
+                            addStyle(
+                                SpanStyle(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                                link.start,
+                                link.end,
+                            )
+                            addStringAnnotation("URL", link.url, link.start, link.end)
+                        }
+                    }
+                }
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (post.date.isNotBlank()) {
+                            Text(
+                                text = post.date,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        ClickableText(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            onClick = { offset ->
+                                annotated.getStringAnnotations("URL", offset, offset)
+                                    .firstOrNull()
+                                    ?.let { openExternalUrl(context, it.item) }
+                            },
+                        )
+                        post.images.take(2).forEach { url ->
+                            RemoteImage(
+                                url = url,
+                                contentDescription = "Изображение новости",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 280.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SupportContent(
+    webView: WebView?,
+    profileKey: String?,
+    onWebViewCreated: (WebView) -> Unit,
+    onCanGoBackChanged: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    var showChat by remember { mutableStateOf(false) }
+
+    // Создание WebView блокирует кадр композиции. Сначала рисуем нативные кнопки,
+    // и только следующим кадром подключаем чат — кнопки от него не зависят.
+    LaunchedEffect(Unit) {
+        delay(1)
+        showChat = true
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Нужна помощь?",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { openDialer(context, SupportLinks.PHONE) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Позвоните нам",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { openExternalUrl(context, SupportLinks.TELEGRAM_URL) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Чат в Telegram",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Button(
+                        onClick = { openExternalUrl(context, SupportLinks.MAX_URL) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Чат в Max",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Elementor + reCAPTCHA v3: форма работает только внутри WebView.
+        if (showChat) {
+            SiteWebView(
+                url = SupportLinks.FORM_URL,
+                profileKey = profileKey,
+                existing = webView,
+                onWebViewCreated = onWebViewCreated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                onCanGoBackChanged = onCanGoBackChanged,
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f))
+        }
+    }
+}
+
+// JavaScript нужен только для формы поддержки с reCAPTCHA v3.
+// WebView ограничен одним доверенным https-адресом, остальные ссылки уходят наружу.
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun SiteWebView(
+    url: String,
+    profileKey: String?,
+    existing: WebView?,
+    onWebViewCreated: (WebView) -> Unit,
+    modifier: Modifier = Modifier,
+    onCanGoBackChanged: (Boolean) -> Unit,
+) {
+    // Защита не только на уровне навигации: даже случайная константа
+    // с другим адресом не должна загрузиться в доверенный WebView.
+    if (!isSupportFormUrl(url.toUri())) return
+    val context = LocalContext.current
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            // Возвращаем ранее созданный WebView: форма и введённые данные
+            // сохраняются при переходе на другую вкладку и обратно.
+            existing ?: WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
+                // Форма не должна получать доступ к локальным файлам и смешанному
+                // http-контенту: WebView открывает только один внешний https-адрес.
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.setSupportMultipleWindows(false)
+                settings.setGeolocationEnabled(false)
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    private fun shouldOpenExternally(target: String?, mainFrame: Boolean): Boolean {
+                        if (target == null || !mainFrame) return false
+                        val uri = target.toUri()
+                        return when (uri.scheme?.lowercase()) {
+                            "http", "https" -> {
+                                if (isSupportFormUrl(uri)) {
+                                    false
+                                } else {
+                                    openExternalUrl(context, target)
+                                    true
+                                }
+                            }
+                            "tel", "mailto" -> {
+                                openExternalUrl(context, target)
+                                true
+                            }
+                            // Неизвестные схемы (intent:, file:, javascript: и т. п.)
+                            // не отдаём WebView и не запускаем как внешний intent.
+                            else -> true
+                        }
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean = shouldOpenExternally(
+                        request?.url?.toString(),
+                        request?.isForMainFrame == true,
+                    )
+
+                    @Suppress("deprecation")
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
+                        shouldOpenExternally(url, mainFrame = true)
+
+                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                        onCanGoBackChanged(view?.canGoBack() == true)
+                    }
+                }
+                onWebViewCreated(this)
+                tag = "$url|$profileKey"
+                loadUrl(url)
+            }
+        },
+        update = { view ->
+            val tagKey = "$url|$profileKey"
+            if (view.tag != tagKey) {
+                // Сменился профиль (или адрес): черновик, история и cookies
+                // прежнего абонента не должны достаться новому. Чистим и
+                // загружаем форму заново.
+                view.stopLoading()
+                view.clearFormData()
+                view.clearHistory()
+                view.clearCache(true)
+                WebStorage.getInstance().deleteAllData()
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                view.tag = tagKey
+                view.loadUrl(url)
+            }
+            // WebView остаётся живым между вкладками, а onPageFinished при
+            // возврате не вызывается: историю назад нужно пересчитать здесь.
+            onCanGoBackChanged(view.canGoBack())
+        },
+        onRelease = {
+            // Не уничтожаем: экземпляр остаётся в webViewRef и вернётся при
+            // повторном открытии вкладки. Уничтожение — в HomeScreen.onDispose.
+            // Сбрасывать canGoBack здесь нельзя: при возврате на вкладку
+            // update() не перезагружает страницу и флаг остался бы false.
+        },
+    )
+}
