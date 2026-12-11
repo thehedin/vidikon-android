@@ -81,25 +81,27 @@ jobs:
           TAG=latest
           SHA="${GITHUB_SHA:0:7}"
           CHECKSUM=$(sha256sum "Vidikon-$VERSION.apk" | cut -d' ' -f1)
+          NOTES=$(printf '%s\n' \
+            "**Видикон — личный кабинет для Android**" \
+            "" \
+            "Подписанный APK для установки на телефон." \
+            "" \
+            "### Установка" \
+            "1. Скачайте \`Vidikon-$VERSION.apk\` ниже." \
+            "2. Разрешите установку приложений из неизвестных источников" \
+            "   (Настройки → Безопасность → Установка неизвестных приложений)." \
+            "3. Откройте скачанный файл и подтвердите установку." \
+            "" \
+            "- Версия: $VERSION (versionCode $BUILD)" \
+            "- Коммит: \`$SHA\`" \
+            "- Минимум: Android 7.0 (API 24)" \
+            "- SHA-256: \`$CHECKSUM\`" \
+            "" \
+            "Приложение неофициальное и не связано с провайдером.")
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes >/dev/null 2>&1 || true
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Видикон для Android — версия $VERSION (сборка $BUILD)" \
-            --notes "**Видикон — личный кабинет для Android**
-
-Подписанный APK для установки на телефон.
-
-### Установка
-1. Скачайте \`Vidikon-$VERSION.apk\` ниже.
-2. Разрешите установку приложений из неизвестных источников
-   (Настройки → Безопасность → Установка неизвестных приложений).
-3. Откройте скачанный файл и подтвердите установку.
-
-- Версия: $VERSION (versionCode $BUILD)
-- Коммит: \`$SHA\`
-- Минимум: Android 7.0 (API 24)
-- SHA-256: \`$CHECKSUM\`
-
-Приложение неофициальное и не связано с провайдером." \
+            --notes "$NOTES" \
             "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
