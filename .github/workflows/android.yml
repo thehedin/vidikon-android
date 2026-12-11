@@ -24,11 +24,14 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK components
-        run: sdkmanager "platforms;android-37" "build-tools;36.0.0"
+      - name: Install Android SDK components
+        run: |
+          # На раннере ubuntu-latest Android SDK уже установлен;
+          # android-actions/setup-android@v3 падает на `sdkmanager tools`
+          # (такого пакета больше нет), поэтому ставим компоненты напрямую.
+          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0"
 
       - name: Decode signing key
         env:
