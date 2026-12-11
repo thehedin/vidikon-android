@@ -1,0 +1,1424 @@
+package ru.vidikon.lk.data
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.ResponseBody
+import okio.Buffer
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import ru.vidikon.lk.cabinetAmount
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class SessionExpiredException : Exception("Сессия кабинета истекла")
+class PasswordChangeRequiredException :
+    Exception("Кабинет требует смены пароля перед входом")
+
+private const val BASE_URL = "https://cabinet.vidikon.tv"
+private const val BASE_HOST = "cabinet.vidikon.tv"
+private const val MAX_RESPONSE_BYTES = 5L * 1024 * 1024
+private const val USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36"
+
+private data class Page(val html: String, val url: String)
+
+internal data class PendingChange(
+    val login: String,
+    val action: String,
+    val csrf: String,
+    val r: String,
+    val submitName: String,
+    val submitValue: String,
+)
+
+/**
+ * Email для чека обязателен: без него кабинет не сможет отправить чек.
+ * Возвращает адрес без пробелов по краям.
+ */
+internal fun receiptEmailOrThrow(email: String): String {
+    val trimmed = email.trim()
+    if (trimmed.isEmpty()) {
+        throw IllegalStateException("Укажите email для чека")
+    }
+    return trimmed
+}
+
+/**
+ * Прямое подключение к личному кабинету без серверного адаптера.
+ * Cookie и CSRF живут только в памяти процесса; пароль не сохраняется.
+ */
+class CabinetClient {
+
+    private val cookieStore = mutableMapOf<String, List<Cookie>>()
+    // Запросы к кабинету могут идти параллельно (загрузка экрана и действие
+    // пользователя), поэтому разделяемое состояние должно быть потокобезопасным.
+    private val pendingChanges = ConcurrentHashMap<String, PendingChange>()
+
+    @Volatile
+    private var cachedDashboard: Dashboard? = null
+
+    @Volatile
+    private var agreementId: String? = null
+
+    private val cookieJar = object : CookieJar {
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            // Ответы без Set-Cookie не должны стирать сессию, полученную на предыдущих шагах.
+            if (cookies.isEmpty()) return
+            // Несколько запросов могут идти одновременно (загрузка экрана и действие
+            // пользователя), а OkHttp вызывает CookieJar из разных потоков. Без блокировки
+            // параллельная запись в обычный HashMap может потерять свежие cookie сессии.
+            synchronized(cookieStore) {
+                // Ключ включает path: cookie с одинаковым именем, но разными
+                // путями (/ и /api) — разные cookie, их нельзя схлопывать.
+                fun key(cookie: Cookie): String =
+                    "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                val merged = cookieStore[url.host].orEmpty()
+                    .associateBy(::key)
+                    .toMutableMap()
+                cookies.forEach { merged[key(it)] = it }
+                cookieStore[url.host] = merged.values.toList()
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> =
+            synchronized(cookieStore) {
+                val now = System.currentTimeMillis()
+                cookieStore.values.flatten()
+                    .filter { it.matches(url) && it.expiresAt > now }
+                    // RFC 6265 §5.4: одноимённые cookie с более длинным path
+                    // должны идти первыми, иначе сервер прочитает устаревшую.
+                    .sortedByDescending { it.path.length }
+            }
+    }
+
+    /** Метка запроса, которому разрешён переход на внешний платёжный шлюз. */
+    private object GatewayRedirect
+
+    private val http = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        // Общий предел операции: медленный сервер не должен держать запрос
+        // и busy-флаг экрана неограниченно долго.
+        .callTimeout(90, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            // Первый адрес запроса всегда должен быть доверенным origin.
+            val request = chain.request()
+            if (request.url.scheme != "https" || request.url.host != BASE_HOST) {
+                throw IOException("Кабинет перенаправил на небезопасный адрес")
+            }
+            chain.proceed(
+                request.newBuilder()
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept-Language", "ru,en;q=0.8")
+                    .build(),
+            )
+        }
+        // Прикладной интерсептор видит только исходный запрос: редиректы
+        // обрабатывает OkHttp ниже по цепочке. Поэтому каждый переход
+        // проверяется сетевым интерсептором — иначе 302/307 на чужой хост
+        // или http выполнялся бы молча, а при 307 OkHttp повторял бы POST
+        // с логином и паролем уже на другой хост.
+        .addNetworkInterceptor { chain ->
+            ensureTrustedHop(chain.request())
+            chain.proceed(chain.request())
+        }
+        .build()
+
+    /**
+     * Каждый сетевой переход выполняется только к доверенному origin.
+     * Единственное исключение — переход на платёжный шлюз после отправки
+     * формы оплаты: его адрес приложение только возвращает пользователю.
+     */
+    private fun ensureTrustedHop(request: Request) {
+        val url = request.url
+        val trusted = url.scheme == "https" && url.host.equals(BASE_HOST, ignoreCase = true)
+        if (trusted) return
+        val gateway = request.tag(GatewayRedirect::class.java) != null
+        if (!gateway) {
+            throw IOException("Кабинет перенаправил на небезопасный адрес")
+        }
+    }
+
+    suspend fun login(login: String, password: String): LoginResult {
+        clearSession()
+        val start = fetch("/")
+        val csrf = csrfFrom(start.html)
+            ?: return LoginResult.Failure("Не удалось получить CSRF-токен кабинета")
+        if (hasCaptcha(start.html)) {
+            return LoginResult.Failure("Кабинет запросил капчу — откройте сайт в браузере")
+        }
+
+        val response = submit(
+            "/api.php?r=site/login",
+            mapOf(
+                "LoginForm[login]" to login,
+                "LoginForm[password]" to password,
+                "YII_CSRF_TOKEN" to csrf,
+                "yt0" to "Enter",
+            ),
+            referer = "$BASE_URL/",
+        )
+
+        if (looksLikeLogin(response)) {
+            return LoginResult.Failure(messageFrom(response.html) ?: "Неверный логин или пароль")
+        }
+        if (looksLikePasswordChange(response)) {
+            val pending = parsePasswordForm(response.html, login, csrf)
+                ?: fallbackPasswordForm(login, csrf)
+                ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
+            val pendingToken = UUID.randomUUID().toString()
+            pendingChanges[pendingToken] = pending.second
+            return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
+        }
+
+        val dashboard = try {
+            loadDashboard()
+        } catch (exception: PasswordChangeRequiredException) {
+            // Эвристика ответа логина могла не сработать, но сам кабинет всё равно
+            // редиректит на смену пароля. Повторно читаем форму уже из этой сессии.
+            val form = passwordChangeForm()
+            val pendingToken = UUID.randomUUID().toString()
+            pendingChanges[pendingToken] = PendingChange(
+                login,
+                form.action,
+                form.csrf,
+                form.r,
+                form.submitName,
+                form.submitValue,
+            )
+            return LoginResult.PasswordChangeRequired(pendingToken, form)
+        } catch (exception: SessionExpiredException) {
+            // Мы только что отправили форму входа: если кабинет всё равно
+            // показывает страницу входа, учётные данные не приняты. «Сессия
+            // истекла» сразу после логина только путает пользователя.
+            return LoginResult.Failure("Неверный логин или пароль")
+        }
+        cachedDashboard = dashboard
+        return LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
+    }
+
+    suspend fun changePassword(
+        pendingToken: String,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+    ): LoginResult {
+        val pending = pendingChanges[pendingToken]
+            ?: return LoginResult.Failure("Нет активной сессии смены пароля")
+        if (newPassword != confirmPassword) {
+            return LoginResult.Failure("Пароли не совпадают")
+        }
+        if (newPassword.length < 6) {
+            return LoginResult.Failure("Пароль не должен быть меньше 6 символов")
+        }
+
+        val response = submit(
+            pending.action,
+            mapOf(
+                "pass" to currentPassword,
+                "newpass" to newPassword,
+                "newpassconfirm" to confirmPassword,
+                "YII_CSRF_TOKEN" to pending.csrf,
+                "r" to pending.r,
+                pending.submitName to pending.submitValue,
+            ),
+            referer = "$BASE_URL/api.php?r=password/index",
+        )
+        if (looksLikeLogin(response)) {
+            // Кабинет обрывает сессию сразу после успешной смены пароля и отдаёт
+            // страницу входа. Явно выходим (login() очищает cookie) и входим
+            // заново уже с новым паролем. Это подтверждает смену и даёт рабочую
+            // сессию, а не мёртвую.
+            return loginAfterPasswordChange(
+                loginName = pending.login,
+                newPassword = newPassword,
+                currentPassword = currentPassword,
+            ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
+        }
+        // Валидация не прошла: кабинет снова показывает ту же форму.
+        // Не пытаемся входить новым паролем — иначе пользователь увидит
+        // «неверный логин или пароль» вместо причины отказа.
+        val stillOnForm = Jsoup.parse(response.html)
+            .getElementsByAttributeValue("name", "newpass").isNotEmpty()
+        if (stillOnForm) {
+            // Токен оставляем рабочим, иначе после первой же ошибки (например,
+            // слишком простой пароль) повторная отправка с этого экрана была бы
+            // невозможна. Форму перечитываем: кабинет мог выдать новый CSRF.
+            parsePasswordForm(
+                response.html,
+                pending.login,
+                csrfFrom(response.html) ?: pending.csrf,
+            )?.second?.let { refreshed -> pendingChanges[pendingToken] = refreshed }
+            return LoginResult.Failure(
+                messageFrom(response.html)
+                    ?: errorText(response.html)
+                    ?: "Не удалось сменить пароль",
+            )
+        }
+        // Ответ не форма и не страница входа: успех не доказан. Проверяем
+        // новый пароль повторным входом.
+        return loginAfterPasswordChange(
+            loginName = pending.login,
+            newPassword = newPassword,
+            currentPassword = currentPassword,
+        ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
+    }
+
+/**
+ * Токен смены пароля теряется, когда проверка нового пароля выполняется
+ * через attemptLogin → login(): тот очищает сессию вместе с pendingChanges.
+ * Восстанавливать токен нужно только когда пароль НЕ подтверждён и НЕ сменён
+ * (`passwordChanged = false`): при passwordChanged = true прежняя сессия и
+ * форма уже бесполезны, а при успехе токен очищается самим login().
+ */
+    /** Восстанавливает токен, если пароль подтвердить не удалось. */
+    private fun restorePendingOnFailure(
+    result: LoginResult,
+    pendingToken: String,
+    pending: PendingChange,
+) {
+    if (shouldRestorePendingChange(result)) {
+        pendingChanges[pendingToken] = pending
+    }
+}
+
+    /**
+     * Повторный вход после смены пароля — единственное доказательство того,
+     * что новый пароль действительно принят. Страница входа в ответ на POST
+     * неоднозначна: её отдаёт и успешная смена, и истёкшая сессия/неверный
+     * CSRF Поэтому сначала входим новым паролем, а при отказе проверяем
+     * старый: если он ещё работает, сохранённый профиль не перезаписываем.
+     */
+    private suspend fun loginAfterPasswordChange(
+        loginName: String,
+        newPassword: String,
+        currentPassword: String?,
+    ): LoginResult {
+        val verified = attemptLogin(loginName, newPassword)
+        if (verified is LoginResult.Success) return verified
+        if (verified is LoginResult.PasswordChangeRequired) {
+            // Новый пароль принят, но кабинет требует сменить его ещё раз.
+            return LoginResult.Failure(
+                message = "Пароль изменён, но кабинет требует сменить его ещё раз. " +
+                    "Войдите с новым паролем.",
+                passwordChanged = true,
+            )
+        }
+        val newPasswordError = (verified as? LoginResult.Failure)?.message
+            ?: "нет связи с кабинетом"
+
+        // Если старый пароль всё ещё работает, смена не произошла: кабинет
+        // отклонил форму (истёкшая сессия, CSRF, проверка сложности). Нельзя
+        // затирать рабочий пароль в профиле непроверенным новым.
+        if (!currentPassword.isNullOrBlank() && currentPassword != newPassword) {
+            val oldPassword = attemptLogin(loginName, currentPassword)
+            if (oldPassword is LoginResult.Success) {
+                return LoginResult.Failure(
+                    message = "Кабинет не принял новый пароль. Пароль не изменён: $newPasswordError",
+                    passwordChanged = false,
+                )
+            }
+        }
+        return LoginResult.Failure(
+            message = "Не удалось подтвердить смену пароля: $newPasswordError",
+            passwordChanged = false,
+        )
+    }
+
+    private suspend fun attemptLogin(loginName: String, password: String): LoginResult = try {
+        login(loginName, password)
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (exception: Exception) {
+        LoginResult.Failure(exception.message ?: "нет связи с кабинетом")
+    }
+
+    /** Загружает форму смены пароля из уже авторизованной сессии. */
+    suspend fun passwordChangeForm(): PasswordChangeForm {
+        val page = fetch("/api.php?r=password")
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        val csrf = csrfFrom(page.html)
+        return parsePasswordForm(page.html, "", csrf)?.first
+            ?: fallbackPasswordForm("", csrf)?.first
+            ?: throw IllegalStateException("Не удалось разобрать форму смены пароля")
+    }
+
+    /**
+     * Пытается продолжить в кабинете со стоковым паролем, не меняя его.
+     * Возвращает обычную сессию, если сайт больше не требует смены пароля.
+     */
+    suspend fun continueWithCurrentPassword(): LoginResult = try {
+        val dashboard = dashboard()
+        LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
+    } catch (exception: PasswordChangeRequiredException) {
+        LoginResult.Failure("Кабинет всё ещё требует смены пароля")
+    } catch (exception: SessionExpiredException) {
+        LoginResult.Failure("Сессия кабинета истекла")
+    } catch (exception: CancellationException) {
+        // Отмена корутины — не сбой кабинета: пробрасываем дальше.
+        throw exception
+    } catch (exception: Exception) {
+        LoginResult.Failure(exception.message ?: "Не удалось продолжить без смены пароля")
+    }
+
+    /** Меняет пароль из уже авторизованной сессии, не перелогиниваясь. */
+    suspend fun changePasswordInSession(
+        form: PasswordChangeForm,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        loginName: String,
+    ): PasswordChangeResult {
+        if (newPassword != confirmPassword) {
+            return PasswordChangeResult.Failure("Пароли не совпадают")
+        }
+        if (newPassword.length < 6) {
+            return PasswordChangeResult.Failure("Пароль не должен быть меньше 6 символов")
+        }
+
+        val response = submit(
+            form.action,
+            mapOf(
+                "pass" to currentPassword,
+                "newpass" to newPassword,
+                "newpassconfirm" to confirmPassword,
+                "YII_CSRF_TOKEN" to form.csrf,
+                "r" to form.r,
+                form.submitName to form.submitValue,
+            ),
+            referer = "$BASE_URL/api.php?r=password/index",
+        )
+        if (looksLikeLogin(response)) {
+            // После успешной смены кабинет сразу разрывает сессию и возвращает
+            // на страницу входа. Явно выходим и входим заново с новым паролем,
+            // чтобы у приложения была рабочая сессия.
+            return loginAfterPasswordChange(
+                loginName = loginName,
+                newPassword = newPassword,
+                currentPassword = currentPassword,
+            ).toPasswordChangeResult()
+        }
+        // При ошибке валидации кабинет снова отдаёт ту же форму.
+        val stillOnForm = Jsoup.parse(response.html)
+            .getElementsByAttributeValue("name", "newpass").isNotEmpty()
+        if (stillOnForm) {
+            val detail = messageFrom(response.html) ?: errorText(response.html)
+            // Обновляем форму для повтора: CSRF/action могли измениться,
+            // а экран остаётся открытым и позволяет исправить пароль.
+            val refreshed = parsePasswordForm(
+                response.html,
+                loginName,
+                csrfFrom(response.html) ?: form.csrf,
+            )?.first
+            return PasswordChangeResult.Failure(
+                detail ?: "Не удалось сменить пароль",
+                refreshed,
+            )
+        }
+        // Ответ не содержит ни формы, ни страницы входа. Это может быть 200-я
+        // страница ошибки или промежуточный экран, поэтому успех не считаем
+        // доказанным: проверяем новый пароль свежим входом.
+        cachedDashboard = null
+        return loginAfterPasswordChange(
+            loginName = loginName,
+            newPassword = newPassword,
+            currentPassword = currentPassword,
+        ).toPasswordChangeResult()
+    }
+
+    private fun LoginResult.toPasswordChangeResult(): PasswordChangeResult = when (this) {
+        is LoginResult.Success -> PasswordChangeResult.Changed(this)
+        is LoginResult.Failure -> PasswordChangeResult.Failure(message, passwordChanged = passwordChanged)
+        is LoginResult.PasswordChangeRequired -> PasswordChangeResult.Failure(
+            "Пароль изменён, но кабинет снова запросил его смену",
+        )
+    }
+
+    suspend fun dashboard(): Dashboard = cachedDashboard ?: loadDashboard().also { cachedDashboard = it }
+
+    suspend fun payments(from: String? = null, to: String? = null): PaymentsResponse {
+        val history = fetch(historyUrl("/api.php?r=payment/history", from, to))
+        if (looksLikeLogin(history)) throw SessionExpiredException()
+        ensureNotPasswordChange(history)
+        val promised = fetch(historyUrl("/api.php?r=payment/promisedhistory", from, to))
+        if (looksLikeLogin(promised)) throw SessionExpiredException()
+        ensureNotPasswordChange(promised)
+        val items = parsePayments(history.html)
+        val promisedItems = parsePayments(promised.html)
+        // Пустая история бывает законной (за период ничего не было), но если
+        // кабинет вместо таблицы отдал 200-страницу ошибки, пользователь не
+        // должен видеть «платежей нет» вместо причины сбоя.
+        if (items.isEmpty()) failOnErrorPage(history.html)
+        if (promisedItems.isEmpty()) failOnErrorPage(promised.html)
+        return PaymentsResponse(items, promisedItems)
+    }
+
+    /** Загружает данные для нативной формы оплаты кабинета. */
+    suspend fun paymentForm(): PaymentFormInfo {
+        val page = fetch("/api.php?r=payment/pay")
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        return parsePaymentForm(page.html)
+            ?: throw IllegalStateException(
+                errorText(page.html) ?: "Не удалось загрузить форму оплаты",
+            )
+    }
+
+    /** Загружает условия обещанного платежа для выбранного договора. */
+    suspend fun promisedPayment(): PromisedPaymentInfo {
+        val url = fullUrl("/api.php?r=payment/promised").newBuilder()
+            .addQueryParameter("step", "1")
+            .addQueryParameter("params[1][agrmid]", currentAgreementId())
+            .build()
+            .toString()
+        val page = fetch(url)
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        return parsePromisedInfo(page.html)
+            ?: throw IllegalStateException(promisedErrorMessage(page.html))
+    }
+
+    /**
+     * Отправляет форму оплаты и возвращает адрес платёжного шлюза,
+     * куда пользователь вводит данные карты уже в системном браузере.
+     */
+    suspend fun submitPayment(sum: String, email: String): String {
+        val amount = cabinetAmount(sum)
+            ?: throw IllegalStateException("Неверная сумма платежа")
+        // Чек по закону отправляется на email, поэтому пустой адрес не принимаем
+        // даже в обход интерфейса: кабинет не должен создавать платёж без чека.
+        val receiptEmail = receiptEmailOrThrow(email)
+        val form = paymentForm()
+        val csrf = form.csrf ?: throw IllegalStateException("Не удалось получить CSRF-токен оплаты")
+        val agrmid = form.agrmid ?: throw IllegalStateException("Не удалось определить договор")
+        val page = submit(
+            "/api.php?r=payment/paymaster",
+            mapOf(
+                "params[2][sum]" to amount,
+                "params[2][agrmid]" to agrmid,
+                "step" to "2",
+                "YII_CSRF_TOKEN" to csrf,
+                "email" to receiptEmail,
+                "mobile" to "",
+                "yt0" to "Оплатить",
+            ),
+            referer = "$BASE_URL/api.php?r=payment/pay",
+            // Успех этой формы — переход на платёжный шлюз.
+            gatewayRedirect = true,
+        )
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        // Редирект на внешний платёжный шлюз — это уже успех. На странице шлюза
+        // могут быть свои элементы с классом .error, не относящиеся к кабинету:
+        // проверять по ним отказ нельзя, иначе пользователь не попадёт на оплату.
+        val finalUrl = page.url.toHttpUrl()
+        val externalGateway = (finalUrl.scheme == "http" || finalUrl.scheme == "https") &&
+            !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
+        if (externalGateway) {
+            // После оплаты баланс и история изменятся: кэш больше не актуален.
+            cachedDashboard = null
+            return page.url
+        }
+        // Ответ остался на внутреннем адресе кабинета: это не шлюз, а форма
+        // с ошибкой или промежуточная страница. Не отдаём её как адрес оплаты.
+        paymentRejection(page.html)?.let { throw IllegalStateException(it) }
+        throw IllegalStateException(
+            errorText(page.html) ?: "Кабинет не перенаправил на платёжный шлюз",
+        )
+    }
+
+    /** Подтверждает обещанный платёж на ту же сумму, что и на сайте кабинета. */
+    suspend fun submitPromisedPayment(info: PromisedPaymentInfo, sum: String) {
+        val amount = cabinetAmount(sum)
+            ?: throw IllegalStateException("Неверная сумма платежа")
+        val csrf = info.csrf ?: throw IllegalStateException("Не удалось получить CSRF-токен платежа")
+        val agrmid = info.agrmid ?: throw IllegalStateException("Не удалось определить договор")
+        val page = submit(
+            "/api.php?r=payment/promised",
+            mapOf(
+                "params[2][sum]" to amount,
+                "params[1][agrmid]" to agrmid,
+                "step" to "2",
+                "YII_CSRF_TOKEN" to csrf,
+                "yt0" to "Оплатить",
+            ),
+            referer = "$BASE_URL/api.php?r=payment/promised",
+        )
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        if (promisedPaymentSucceeded(page.html, page.url)) {
+            cachedDashboard = null
+            return
+        }
+        throw IllegalStateException(errorText(page.html) ?: "Не удалось провести обещанный платеж")
+    }
+
+    suspend fun profile(): ProfileInfo {
+        val page = fetch("/api.php?r=profile/index")
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val info = parseProfile(page.html)
+        // Ни одного распознанного поля: страница ошибки/WAF со статусом 200
+        // не должна выглядеть как «пустой профиль».
+        if (info.fio == null && info.phone == null &&
+            info.address == null && info.addressDetail == null
+        ) {
+            throw IllegalStateException(
+                errorText(page.html) ?: "Кабинет вернул пустую страницу профиля",
+            )
+        }
+        return info
+    }
+
+    /** Загружает страницу добровольной блокировки с уже выбранными договором и учётной записью. */
+    suspend fun voluntaryBlockForm(): VoluntaryBlockForm {
+        val agrmid = currentAgreementId()
+        // Значения из HTML могут содержать символы, которые нельзя склеивать
+        // в query вручную: собираем URL через HttpUrl.
+        val baseUrl = fullUrl("/api.php?r=invoice/voluntary").newBuilder()
+            .addQueryParameter("step", "1")
+            .addQueryParameter("params[1][agrmid]", agrmid)
+            .build()
+        var page = fetch(baseUrl.toString())
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+
+        // Кабинет сначала показывает список договоров; учётную запись нужно выбрать
+        // отдельным запросом. В приложении выбор скрыт от пользователя, поэтому
+        // подставляем первый доступный vgid так же, как это делает страница.
+        val doc = Jsoup.parse(page.html)
+        val selectedVgid = doc.selectFirst("#params_1_vgid")?.attr("value")?.trim()
+        if (selectedVgid.isNullOrBlank() || selectedVgid == "0") {
+            val firstVgid = doc.select("#locationvg_id option")
+                .firstOrNull { it.attr("value").trim().let { value -> value.isNotEmpty() && value != "0" } }
+                ?.attr("value")?.trim()
+                ?: throw IllegalStateException("Добровольная блокировка недоступна для этого аккаунта")
+            page = fetch(
+                baseUrl.newBuilder()
+                    .addQueryParameter("params[1][vgid]", firstVgid)
+                    .build()
+                    .toString(),
+            )
+            if (looksLikeLogin(page)) throw SessionExpiredException()
+            ensureNotPasswordChange(page)
+        }
+        return parseVoluntaryBlockForm(page.html)
+            ?: throw IllegalStateException("Добровольная блокировка недоступна для этого аккаунта")
+    }
+
+    suspend fun submitVoluntaryBlock(
+        form: VoluntaryBlockForm,
+        startDate: String,
+        endDate: String,
+        duration: Int,
+    ): VoluntaryBlockResult {
+        val csrf = form.csrf ?: return VoluntaryBlockResult.Failure("Не удалось получить CSRF-токен")
+        val agrmid = form.agrmid ?: return VoluntaryBlockResult.Failure("Не удалось определить договор")
+        val vgid = form.vgid ?: return VoluntaryBlockResult.Failure("Не удалось определить учётную запись")
+        val page = submit(
+            "/api.php?r=invoice/voluntary",
+            mapOf(
+                "params[2][dtfrom]" to startDate,
+                "params[2][duration]" to duration.toString(),
+                "params[2][dtto]" to endDate,
+                "yt0" to "Назначить блокировку",
+                "YII_CSRF_TOKEN" to csrf,
+                "step" to "2",
+                "params[1][vgid]" to vgid,
+                "params[1][agrmid]" to agrmid,
+            ),
+            referer = fullUrl("/api.php?r=invoice/voluntary").newBuilder()
+                .addQueryParameter("step", "1")
+                .addQueryParameter("params[1][agrmid]", agrmid)
+                .build()
+                .toString(),
+        )
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val preview = parseVoluntaryBlockPreview(page.html)
+            ?: return VoluntaryBlockResult.Failure(
+                errorText(page.html) ?: "Не удалось подготовить блокировку",
+            )
+        return VoluntaryBlockResult.NeedConfirm(preview)
+    }
+
+    suspend fun confirmVoluntaryBlock(preview: VoluntaryBlockPreview): VoluntaryBlockResult {
+        val csrf = preview.csrf ?: return VoluntaryBlockResult.Failure("Не удалось получить CSRF-токен")
+        // Без исходного значения поля подтверждения кабинет может создать
+        // блокировку по своим правилам. Это необратимо — лучше отказаться.
+        val done = preview.done
+            ?: return VoluntaryBlockResult.Failure("Не удалось получить параметры подтверждения")
+        val from = preview.from?.takeIf { it.isNotBlank() }
+            ?: return VoluntaryBlockResult.Failure("Не удалось получить дату начала блокировки")
+        val to = preview.to?.takeIf { it.isNotBlank() }
+            ?: return VoluntaryBlockResult.Failure("Не удалось получить дату окончания блокировки")
+        val duration = preview.duration?.takeIf { it.isNotBlank() }
+            ?: return VoluntaryBlockResult.Failure("Не удалось получить период блокировки")
+        val vgid = preview.vgid?.takeIf { it.isNotBlank() }
+            ?: return VoluntaryBlockResult.Failure("Не удалось определить учётную запись")
+        val agrmid = preview.agrmid?.takeIf { it.isNotBlank() }
+            ?: return VoluntaryBlockResult.Failure("Не удалось определить договор")
+        val page = submit(
+            "/api.php?r=invoice/voluntary",
+            mapOf(
+                "YII_CSRF_TOKEN" to csrf,
+                "params[3][done]" to done,
+                "step" to "3",
+                "params[2][dtfrom]" to from,
+                "params[2][duration]" to duration,
+                "params[2][dtto]" to to,
+                "params[1][vgid]" to vgid,
+                "params[1][agrmid]" to agrmid,
+                "yt0" to "Подтвердить",
+            ),
+            referer = "$BASE_URL/api.php?r=invoice/voluntary",
+        )
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        // Сначала отказ: повторно показанная форма или явная ошибка важнее
+        // случайной фразы об успехе в тексте той же страницы.
+        if (parseVoluntaryBlockPreview(page.html) != null) {
+            return VoluntaryBlockResult.Failure("Подтверждение не было принято кабинетом")
+        }
+        errorText(page.html)?.let { return VoluntaryBlockResult.Failure(it) }
+        voluntaryBlockSuccessMessage(page.html)?.let {
+            cachedDashboard = null
+            return VoluntaryBlockResult.Success(it)
+        }
+        // Заголовок «Запланированные блокировки» есть и на обычной форме шага 1,
+        // поэтому он не доказывает успех. Без явного сообщения считаем результат
+        // неизвестным: повторная отправка могла бы создать вторую блокировку.
+        return VoluntaryBlockResult.Failure(
+            "Кабинет не подтвердил блокировку. Проверьте список запланированных блокировок",
+        )
+    }
+
+    fun clearSession() {
+        synchronized(cookieStore) { cookieStore.clear() }
+        pendingChanges.clear()
+        cachedDashboard = null
+        agreementId = null
+    }
+
+    private fun historyUrl(path: String, from: String?, to: String?): String {
+        val builder = fullUrl(path).newBuilder()
+        if (!from.isNullOrBlank() && !to.isNullOrBlank()) {
+            builder.addQueryParameter("step", "1")
+            builder.addQueryParameter("params[1][agrmid]", "0")
+            builder.addQueryParameter("params[1][dtfrom]", from)
+            builder.addQueryParameter("params[1][dtto]", to)
+            builder.addQueryParameter("yt0", "Показать")
+        }
+        return builder.build().toString()
+    }
+
+    private suspend fun currentAgreementId(): String {
+        agreementId?.let { return it }
+        val page = fetch("/api.php?r=account/index")
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        // В кэш попадает только проверенный номер: parseAccountMeta уже
+        // отбрасывает нецифровые значения и «0».
+        agreementId = parseAccountMeta(page.html).agrmid
+        return agreementId ?: throw IllegalStateException("Не удалось определить номер договора")
+    }
+
+    private suspend fun loadDashboard(): Dashboard {
+        val page = fetch("/api.php?r=account/index")
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val dashboard = buildDashboard(page.html)
+        // Проверяем, что это действительно личный кабинет, а не пустая/чужая
+        // страница с кодом 200. Иначе ошибка кабинета выглядела бы как успешный
+        // вход с нулевым балансом и кэшировалась до конца сессии.
+        if (dashboard.balance.balance == null && dashboard.accounts.isEmpty()) {
+            throw IllegalStateException("Кабинет вернул неожиданную страницу")
+        }
+        return dashboard
+    }
+
+    private suspend fun buildDashboard(indexHtml: String): Dashboard {
+        val meta = parseAccountMeta(indexHtml)
+        meta.agrmid?.let { agreementId = it }
+        val accounts = if (meta.url != null && meta.crf != null && meta.agrmid != null) {
+            try {
+                val grid = submit(
+                    meta.url,
+                    mapOf("agrmid" to meta.agrmid, "YII_CSRF_TOKEN" to meta.crf),
+                    referer = "$BASE_URL/api.php?r=account/index",
+                    ajax = true,
+                )
+                // AJAX-ответ может оказаться страницей входа или смены пароля:
+                // это не «пустые учётные записи», а разорванная сессия.
+                if (looksLikeLogin(grid)) throw SessionExpiredException()
+                ensureNotPasswordChange(grid)
+                parseVgroups(grid.html)
+            } catch (exception: CancellationException) {
+                // Отмена корутины — не сбой парсинга: пробрасываем дальше.
+                throw exception
+            }
+            // Остальные ошибки (сеть, битый JSON) не подменяем пустым списком:
+            // иначе неполный dashboard закэшируется до конца сессии и баланс
+            // будет считаться «без услуг». Пусть экран покажет ошибку.
+        } else {
+            emptyList()
+        }
+        return Dashboard(
+            balance = parseBalance(indexHtml),
+            accounts = accounts,
+        )
+    }
+
+    private suspend fun fetch(path: String, referer: String? = null, ajax: Boolean = false): Page =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(fullUrl(path))
+                .applyHeaders(referer, ajax)
+                .get()
+                .build()
+            http.newCall(request).execute().use { response ->
+                val html = response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+                if (!response.isSuccessful) {
+                    throw httpError(response.code, html, response.request.url.toString())
+                }
+                Page(html, response.request.url.toString())
+            }
+        }
+
+    private suspend fun submit(
+        path: String,
+        fields: Map<String, String>,
+        referer: String? = null,
+        ajax: Boolean = false,
+        // true — кабинет отвечает переходом на внешний платёжный шлюз.
+        gatewayRedirect: Boolean = false,
+    ): Page = withContext(Dispatchers.IO) {
+        val body = FormBody.Builder().apply {
+            fields.forEach { (name, value) -> add(name, value) }
+        }.build()
+        val request = Request.Builder()
+            .url(fullUrl(path))
+            .applyHeaders(referer, ajax)
+            .post(body)
+            .apply {
+                if (gatewayRedirect) tag(GatewayRedirect::class.java, GatewayRedirect)
+            }
+            .build()
+        http.newCall(request).execute().use { response ->
+            val html = response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+            if (!response.isSuccessful) {
+                throw httpError(response.code, html, response.request.url.toString())
+            }
+            Page(html, response.request.url.toString())
+        }
+    }
+
+    private fun httpError(code: Int, html: String, url: String): Exception = when (code) {
+        // 401/403 не всегда означают истёкшую сессию: так же отвечают
+        // устаревший CSRF, WAF и ошибка прав. Считаем сессию истёкшей только
+        // если кабинет действительно вернул страницу входа/смены пароля.
+        401, 403 -> {
+            val page = Page(html, url)
+            if (looksLikeLogin(page) || looksLikePasswordChange(page)) {
+                SessionExpiredException()
+            } else {
+                IOException(
+                    "Кабинет отклонил запрос (HTTP $code). Обновите данные и попробуйте снова.",
+                )
+            }
+        }
+        429 -> IOException(
+            "Кабинет временно ограничил запросы (HTTP 429). Попробуйте позже.",
+        )
+        else -> IOException("Кабинет вернул ошибку HTTP $code")
+    }
+
+    private fun Request.Builder.applyHeaders(referer: String?, ajax: Boolean): Request.Builder {
+        referer?.let { header("Referer", it) }
+        if (ajax) header("X-Requested-With", "XMLHttpRequest")
+        return this
+    }
+
+    /**
+     * Читает тело с жёстким лимитом. Content-Length может отсутствовать
+     * (chunked), поэтому ограничиваем сам поток, а не только заголовок.
+     */
+    private fun ResponseBody.readTextLimited(maxBytes: Long): String {
+        val buffer = Buffer()
+        var total = 0L
+        source().use { source ->
+            while (true) {
+                val read = source.read(buffer, 8192L)
+                if (read == -1L) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("Ответ кабинета слишком большой")
+                }
+            }
+        }
+        return buffer.readString(contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+    }
+
+    private fun fullUrl(path: String): HttpUrl {
+        if (path.startsWith("http://") || path.startsWith("https://")) return path.toHttpUrl()
+        // Относительный action формы (например, «api.php?r=password») резолвим
+        // от BASE_URL: простая склейка давала бы хост «cabinet.vidikon.tvapi.php».
+        return BASE_URL.toHttpUrl().resolve(path) ?: (BASE_URL + "/" + path.trimStart('/')).toHttpUrl()
+    }
+}
+
+private fun csrfFrom(html: String): String? =
+    Jsoup.parse(html).getElementsByAttributeValue("name", "YII_CSRF_TOKEN")
+        .firstOrNull()?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun normalizeAlert(text: String): String =
+    text.replace("×", "")
+        .replace('\u00a0', ' ')
+        .trim()
+        .replace(Regex("""\s+"""), " ")
+
+private fun errorText(html: String): String? {
+    val doc = Jsoup.parse(html)
+    return listOf(".alert-error", ".error", ".errorSummary", ".page-message")
+        .firstNotNullOfOrNull { selector ->
+            normalizeAlert(doc.selectFirst(selector)?.text().orEmpty()).takeIf { it.isNotEmpty() }
+        }
+}
+
+/** Страница с кодом 200, но с текстом ошибки вместо данных. */
+private fun failOnErrorPage(html: String) {
+    errorText(html)?.let { throw IllegalStateException(it) }
+}
+
+/**
+ * Успех обещанного платежа кабинет подтверждает разными способами: сообщением
+ * «Обещанный платеж успешно проведен», зелёным alert или переходом в историю
+ * обещанных платежей. Точное совпадение одной фразы ломается при смене
+ * формулировки, поэтому проверяем все варианты, а ошибку — отдельно.
+ */
+internal fun promisedPaymentSucceeded(html: String, url: String): Boolean {
+    // Ошибки проверяем первыми: страница истории обещанных платежей может
+    // содержать alert с отказом, и переход по URL не должен выдавать его
+    // за успешно проведённый платёж.
+    if (promisedPaymentRejected(html)) return false
+    if (url.contains("payment/promisedhistory", ignoreCase = true)) return true
+    val doc = Jsoup.parse(html)
+    val successMessage = Regex(
+        """Обещанн[а-яё]*\s+плат[её]ж\s+успешно\s+провед[её]н""",
+        RegexOption.IGNORE_CASE,
+    )
+    // Ищем только в блоках-сообщениях, а не по всему документу: та же фраза
+    // может встретиться в справке или в старой записи истории.
+    return doc.select(".alert-success, .alert, .page-message").any { alert ->
+        val alertText = normalizeAlert(alert.text())
+        if (alertText.isEmpty()) return@any false
+        if (NOT_PERFORMED.containsMatchIn(alertText)) return@any false
+        if (PERFORMED_NOT_DONE.containsMatchIn(alertText)) return@any false
+        // Будущее/возможное проведение — не успех: «платёж будет проведён
+        // после пополнения» нельзя показывать как проведённую операцию.
+        if (PROMISED_NOT_CONFIRMED.containsMatchIn(alertText)) return@any false
+        val explicitSuccess = alert.hasClass("alert-success") ||
+            alertText.contains("успешно", ignoreCase = true)
+        successMessage.containsMatchIn(alertText) ||
+            (explicitSuccess &&
+                alertText.contains("плат", ignoreCase = true) &&
+                alertText.contains("провед", ignoreCase = true))
+    }
+}
+
+private val NOT_PERFORMED = Regex(
+    """\bне\s+(?:(?:был|была|было|были|будет|может\s+быть)\s+)?провед""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** «Платёж проведён не был»: отрицание стоит ПОСЛЕ глагола. */
+private val PERFORMED_NOT_DONE = Regex(
+    """\bпровед\S*\s+не\s+(?:был|была|было|были)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val PROMISED_NOT_CONFIRMED = Regex(
+    """\b(?:будет|будут|может|могут|должен|должна|должно|проводится|планируется)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Явный отказ кабинета на странице обещанного платежа. */
+internal fun promisedPaymentRejected(html: String): Boolean {
+    val doc = Jsoup.parse(html)
+    val alerts = doc.select(".alert-error, .alert, .error, .errorSummary, .page-message")
+    if (alerts.any { it.hasClass("alert-error") || it.hasClass("error") || it.hasClass("errorSummary") }) {
+        return true
+    }
+    return alerts.any { alert ->
+        val text = normalizeAlert(alert.text())
+        text.isNotEmpty() &&
+            (NOT_PERFORMED.containsMatchIn(text) || PERFORMED_NOT_DONE.containsMatchIn(text))
+    }
+}
+
+/**
+ * Признак того, что кабинет не принял параметры обычной оплаты.
+ * Успешный ответ — это переход к платёжному шлюзу; страница с той же формой
+ * (`#params_2_sum`/`#params_2_agrmid`) или с явной ошибкой означает отказ.
+ * Проверять только URL опасно: action формы тоже содержит «paymaster»,
+ * поэтому ошибка валидации выглядела бы как успешный переход.
+ */
+internal fun paymentRejection(html: String): String? {
+    val doc = Jsoup.parse(html)
+    val error = listOf(".alert-error", ".errorSummary", ".error")
+        .firstNotNullOfOrNull { selector ->
+            normalizeAlert(doc.selectFirst(selector)?.text().orEmpty()).takeIf { it.isNotEmpty() }
+        }
+    if (error != null) return error
+    val formAgain = doc.selectFirst("#params_2_sum") != null ||
+        doc.selectFirst("#params_2_agrmid") != null
+    return if (formAgain) "Кабинет не принял параметры оплаты" else null
+}
+
+/** Когда форма недоступна, кабинет показывает причину в блоке .alert. */
+internal fun promisedErrorMessage(html: String): String {
+    val doc = Jsoup.parse(html)
+    return errorText(html)
+        ?: doc.select(".alert")
+            .map { normalizeAlert(it.text()) }
+            .firstOrNull { it.isNotEmpty() }
+        ?: "Не удалось загрузить форму обещанного платежа"
+}
+
+internal fun parsePaymentForm(html: String): PaymentFormInfo? {
+    val doc = Jsoup.parse(html)
+    val agrmid = doc.selectFirst("#params_2_agrmid")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    return PaymentFormInfo(
+        agreement = doc.selectFirst("#locationsList option[selected]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: agrmid,
+        agrmid = agrmid,
+        csrf = csrfFrom(html),
+        sum = doc.selectFirst("#params_2_sum")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() },
+        minAmount = Regex("""minAmount\s*=\s*(\d+(?:[.,]\d+)?)""")
+            .find(html)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull(),
+    )
+}
+
+internal fun parsePromisedInfo(html: String): PromisedPaymentInfo? {
+    val doc = Jsoup.parse(html)
+    val form = doc.selectFirst("form[action*='payment/promised']") ?: return null
+    val agrmid = form.selectFirst("#params_1_agrmid")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    return PromisedPaymentInfo(
+        agreement = doc.selectFirst("#locationsList option[selected]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: agrmid,
+        agrmid = agrmid,
+        csrf = csrfFrom(html),
+        validUntil = fieldValue(doc, "Срок действия платежа"),
+        minAmount = fieldValue(doc, "Минимальная сумма платежа"),
+        maxAmount = fieldValue(doc, "Максимальная сумма платежа"),
+        recommendedAmount = fieldValue(doc, "Рекомендуемый"),
+        fee = Regex("""fee\s*=\s*(\d+(?:[.,]\d+)?)""")
+            .find(html)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull(),
+    )
+}
+
+private fun hiddenValue(doc: org.jsoup.nodes.Document, name: String): String? =
+    doc.selectFirst("input[type=hidden][name='$name']")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
+
+internal fun parseVoluntaryBlockForm(html: String): VoluntaryBlockForm? {
+    val doc = Jsoup.parse(html)
+    val agrmid = hiddenValue(doc, "params[1][agrmid]")
+        ?: doc.selectFirst("#locationsList option[selected]")?.attr("value")?.trim()
+            ?.takeIf { it.isNotBlank() && it != "0" }
+        ?: return null
+    val vgid = hiddenValue(doc, "params[1][vgid]")
+        ?: doc.selectFirst("#locationvg_id option[selected]")?.attr("value")?.trim()
+            ?.takeIf { it.isNotBlank() && it != "0" }
+        ?: return null
+    if (doc.selectFirst("#setDateTo") == null && doc.selectFirst("#params_2_dtfrom") == null) return null
+
+    val text = doc.text().replace('\u00a0', ' ')
+    val agreement = doc.selectFirst("#locationsList option[selected]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+    val account = doc.selectFirst("#locationvg_id option[selected]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+    val scheduled = mutableListOf<ScheduledBlock>()
+    val heading = doc.selectFirst("h4:contains(Запланированные блокировки)")
+    val table = heading?.nextElementSibling()?.selectFirst("table.panel-grid")
+        ?: doc.selectFirst("h4:contains(Запланированные блокировки) ~ div table.panel-grid")
+    table?.select("tbody tr")?.forEach { row ->
+        val cells = row.children().filter { it.tagName() == "td" }
+        if (cells.isEmpty() || cells.any { it.hasAttr("colspan") }) return@forEach
+        val values = cells.map { it.text().trim() }
+        if (values.all { it.isEmpty() }) return@forEach
+        scheduled.add(
+            ScheduledBlock(
+                account = values.getOrNull(0),
+                from = values.getOrNull(1),
+                to = values.getOrNull(2),
+                state = values.getOrNull(3),
+            ),
+        )
+    }
+
+    return VoluntaryBlockForm(
+        agreement = agreement,
+        agrmid = agrmid,
+        account = account,
+        vgid = vgid,
+        available = Regex("""Доступно\s+блокировок:\s*(\d+)""").find(text)?.groupValues?.get(1),
+        period = Regex("""От\s*\d+\s*до\s*\d+\s*дней""").find(text)?.value,
+        note = Regex("""Услугу можно подключить при отсутствии финансовой блокировки""").find(text)?.value,
+        csrf = csrfFrom(html),
+        startDate = doc.selectFirst("#params_2_dtfrom")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() },
+        scheduled = scheduled,
+    )
+}
+
+/**
+ * Кабинет подтверждает блокировку разными фразами («Блокировка создана»,
+ * «Блокировка с 25.11.2026 по 02.12.2026 назначена», «Успешно создана блокировка»).
+ * Возвращаем найденный текст, а не флаг, чтобы показать пользователю сообщение кабинета.
+ */
+internal fun voluntaryBlockSuccessMessage(html: String): String? {
+    val text = Jsoup.parse(html).text().replace('\u00a0', ' ')
+    val patterns = listOf(
+        Regex(
+            """Блокировка(?:\s+\S+){0,4}\s+(?:успешно\s+)?(?:создана|назначена|запланирована)""",
+            RegexOption.IGNORE_CASE,
+        ),
+        Regex(
+            """(?:успешно\s+)?(?:создана|назначена|запланирована)\s+блокировка""",
+            RegexOption.IGNORE_CASE,
+        ),
+    )
+    for (pattern in patterns) {
+        val match = pattern.find(text) ?: continue
+        // Проверяем только предложение с найденной фразой: соседняя фраза
+        // «блокировку можно назначить...» не должна отменять реальный успех,
+        // а «будет создана» в самом предложении — не должна выдаваться за него.
+        val context = sentenceAround(text, match.range.first, match.range.last)
+        // «Блокировка не создана», «не удалось назначить блокировку» — не успех.
+        if (VOLUNTARY_BLOCK_NEGATION.containsMatchIn(context)) continue
+        // «Блокировка будет создана», «может быть назначена», «планируется
+        // создать» — это описание/инструкция, а не подтверждение операции.
+        if (VOLUNTARY_BLOCK_FUTURE.containsMatchIn(context)) continue
+        return match.value
+    }
+    return null
+}
+
+/** Предложение вокруг совпадения: по точке/восклицанию/точке с запятой. */
+private fun sentenceAround(text: String, matchStart: Int, matchEnd: Int): String {
+    var from = matchStart
+    while (from > 0 && text[from - 1] !in ".!?;\n") from--
+    var to = matchEnd + 1
+    while (to < text.length && text[to] !in ".!?;\n") to++
+    return text.substring(from, to)
+}
+
+private val VOLUNTARY_BLOCK_NEGATION = Regex(
+    """\bне\s+(?:(?:была|было|будет|может\s+быть)\s+)?(?:создана|назначена|запланирована)|""" +
+        """\bне\s+удалось\s+(?:создать|назначить|запланировать)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val VOLUNTARY_BLOCK_FUTURE = Regex(
+    """\b(?:будет|будут|может|могут|должна|должен|должно|возможно)\b|""" +
+        """\bпланируется\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun parseVoluntaryBlockPreview(html: String): VoluntaryBlockPreview? {
+    val doc = Jsoup.parse(html)
+    val csrf = hiddenValue(doc, "YII_CSRF_TOKEN") ?: return null
+    val step = hiddenValue(doc, "step")
+    if (step != "3" && !doc.text().contains("Подтвердить активацию блокировки")) return null
+    val values = doc.select(".panel-form-item-value strong").map { it.text().trim() }
+    return VoluntaryBlockPreview(
+        agreement = values.getOrNull(0),
+        account = values.getOrNull(1),
+        // Для подтверждения нужны скрытые поля формы, а не только подписи:
+        // кабинет может показывать дату в другом формате, чем принимает в POST.
+        from = hiddenValue(doc, "params[2][dtfrom]") ?: values.getOrNull(2),
+        to = hiddenValue(doc, "params[2][dtto]") ?: values.getOrNull(3),
+        csrf = csrf,
+        agrmid = hiddenValue(doc, "params[1][agrmid]"),
+        vgid = hiddenValue(doc, "params[1][vgid]"),
+        duration = hiddenValue(doc, "params[2][duration]"),
+        done = hiddenValue(doc, "params[3][done]"),
+    )
+}
+
+private fun fieldValue(root: Element, label: String): String? =
+    root.select(".panel-form-table")
+        .firstOrNull { row ->
+            row.selectFirst(".panel-form-item-label")?.text().orEmpty().contains(label)
+        }
+        ?.selectFirst(".panel-form-item-value strong")
+        ?.text()
+        ?.replace('\u00a0', ' ')
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+private fun messageFrom(html: String): String? {
+    val doc = Jsoup.parse(html)
+    val node = doc.selectFirst(".page-message") ?: doc.selectFirst(".errorSummary")
+    return node?.text()?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private fun hasCaptcha(html: String): Boolean {
+    val doc = Jsoup.parse(html)
+    return doc.selectFirst(".h-captcha") != null ||
+        doc.getElementsByAttribute("data-sitekey").isNotEmpty() ||
+        doc.getAllElements().any { it.className().contains("hcaptcha", ignoreCase = true) }
+}
+
+private fun looksLikeLogin(page: Page): Boolean {
+    if (page.url.contains("site/login")) return true
+    return Jsoup.parse(page.html).getElementsByAttributeValue("name", "LoginForm[login]").isNotEmpty()
+}
+
+private fun looksLikePasswordChange(page: Page): Boolean {
+    if (page.url.contains("password/index") ||
+        page.url.contains("password/change") ||
+        page.url.contains("password/settings")
+    ) {
+        return true
+    }
+    // Текст «смените пароль» встречается в меню/справке обычных страниц.
+    // Требование смены подтверждает только сама форма с полем нового пароля.
+    val doc = Jsoup.parse(page.html)
+    return doc.getElementsByAttributeValue("name", "newpass").isNotEmpty()
+}
+
+private fun ensureNotPasswordChange(page: Page) {
+    if (looksLikePasswordChange(page)) throw PasswordChangeRequiredException()
+}
+
+private fun parseBalance(html: String): BalanceResponse {
+    val doc = Jsoup.parse(html)
+    val node = doc.selectFirst(".balance-home")
+        ?: doc.selectFirst(".content-balance .balance span")
+        ?: return BalanceResponse()
+    val raw = node.text().replace('\u00a0', ' ').trim()
+    val match = Regex("^(-?[\\d\\s.,]+)\\s*(\\S.*)?$").find(raw)
+    return if (match != null) {
+        BalanceResponse(
+            balance = match.groupValues[1].trim(),
+            currency = match.groupValues.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    } else {
+        BalanceResponse(balance = raw)
+    }
+}
+
+private data class AccountMeta(val agrmid: String?, val url: String?, val crf: String?)
+
+/**
+ * Единственное место разбора номера договора из разметки: только цифры и
+ * никогда «0». Иначе `id="show-vgroups"` или `id="...-0"` превращались бы в
+ * договор «vgroups»/«0» и уходили в POST обещанного платежа и блокировки.
+ */
+internal fun validAgreementId(raw: String?): String? =
+    raw?.trim()?.takeIf { value -> value.isNotEmpty() && value != "0" && value.all { it.isDigit() } }
+
+private fun parseAccountMeta(html: String): AccountMeta {
+    val node = Jsoup.parse(html).selectFirst("a.show-vgroups") ?: return AccountMeta(null, null, null)
+    val id = node.attr("id")
+    return AccountMeta(
+        agrmid = validAgreementId(id.substringAfterLast('-').takeIf { id.contains('-') }),
+        url = node.attr("url").takeIf { it.isNotBlank() },
+        crf = node.attr("crf").takeIf { it.isNotBlank() },
+    )
+}
+
+private fun JsonObject.str(name: String): String? {
+    val value = get(name) ?: return null
+    if (value.isJsonNull || !value.isJsonPrimitive) return null
+    return value.asString.trim().takeIf { it.isNotEmpty() }
+}
+
+private fun parseVgroups(payload: String): List<ServiceAccount> {
+    val root = JsonParser.parseString(payload).asJsonObject
+    val body = root.get("body") as? JsonArray ?: return emptyList()
+    return body.mapNotNull { element ->
+        if (!element.isJsonObject) return@mapNotNull null
+        val row = element.asJsonObject
+        val login = when (val value = row.get("login")) {
+            is JsonPrimitive -> value.asString
+            is JsonObject -> value.str("login")
+            else -> null
+        }
+        val status = when (val value = row.get("state")) {
+            is JsonPrimitive -> value.asString
+            is JsonObject -> value.str("state")
+            else -> null
+        }
+        ServiceAccount(
+            login = login,
+            tariff = row.str("tarifdescr")?.let { Jsoup.parse(it).text().trim().takeIf { text -> text.isNotEmpty() } },
+            rent = row.str("rent"),
+            status = status,
+            address = row.str("address"),
+        )
+    }
+}
+
+private val PAYMENT_COLUMNS = mapOf(
+    "Дата" to "date",
+    "Запрошен" to "date",
+    "Номер платежа" to "payment_id",
+    "Договор" to "contract",
+    "Состояние" to "status",
+    "Статус" to "status",
+    "Способ платежа" to "method",
+    "Сумма" to "amount",
+    "Срок действия платежа" to "validUntil",
+    "Комиссия" to "fee",
+    "Кто оформил" to "operator",
+)
+
+internal fun parsePayments(html: String): List<Payment> {
+    val table = Jsoup.parse(html).selectFirst("table.panel-grid.panel-grid-statistics") ?: return emptyList()
+    val headers = table.select("thead th").map { it.text().trim() }
+    val result = mutableListOf<Payment>()
+    for (tr in table.select("tbody tr")) {
+        val cells = tr.children().filter { it.tagName() == "td" }
+        if (cells.isEmpty() || cells.any { it.hasAttr("colspan") }) continue
+        val values = cells.map { it.text().trim() }
+        if (values.all { it.isEmpty() }) continue
+        val normalized = headers.mapIndexed { index, header -> header to values.getOrElse(index) { "" } }
+            .mapNotNull { (header, value) -> PAYMENT_COLUMNS[header]?.to(value) }
+            .toMap()
+        if (normalized.isEmpty()) continue
+        result.add(
+            Payment(
+                date = normalized["date"],
+                amount = normalized["amount"],
+                status = normalized["status"],
+                method = normalized["method"],
+                paymentId = normalized["payment_id"],
+                contract = normalized["contract"],
+                validUntil = normalized["validUntil"],
+                fee = normalized["fee"],
+                operator = normalized["operator"],
+            ),
+        )
+    }
+    return result
+}
+
+private fun parseProfile(html: String): ProfileInfo {
+    val values = mutableMapOf<String, String>()
+    for (row in Jsoup.parse(html).select(".panel-form-table")) {
+        val label = row.selectFirst(".panel-form-item-label")?.text()?.trim()?.trimEnd(':') ?: continue
+        val node = row.selectFirst(".panel-form-item-value") ?: continue
+        val raw = node.selectFirst("a")?.text() ?: node.selectFirst("strong")?.text() ?: node.text()
+        val value = raw.trim().takeIf { it.isNotEmpty() && it != "Добавить" } ?: continue
+        values[label] = value
+    }
+    val (city, detail) = splitAddress(values["Адрес регистрации"])
+    return ProfileInfo(
+        fio = values["ФИО"],
+        phone = values["Мобильный телефон"] ?: values["Контактный телефон"],
+        address = city,
+        addressDetail = detail,
+    )
+}
+
+/** Разделяем адрес после города: «…, г <город>» и всё остальное отдельной строкой. */
+private fun splitAddress(address: String?): Pair<String?, String?> {
+    if (address.isNullOrBlank()) return null to null
+    val match = Regex("^(.*?,\\s*г\\.?\\s+[^,]+?)\\s*,\\s*(.+)$").find(address)
+    return if (match != null) {
+        match.groupValues[1].trim() to match.groupValues[2].trim()
+    } else {
+        address to null
+    }
+}
+
+internal fun parsePasswordForm(
+    html: String,
+    login: String,
+    fallbackCsrf: String?,
+): Pair<PasswordChangeForm, PendingChange>? {
+    val doc = Jsoup.parse(html)
+    // Кабинет может отдавать форму как password/settings, так и password/change.
+    // Надёжнее искать по полям смены пароля, а не по одному URL.
+    val form = doc.getElementsByTag("form")
+        .firstOrNull { candidate ->
+            candidate.attr("action").contains("password/") ||
+                candidate.getElementsByAttributeValue("name", "newpass").isNotEmpty()
+        }
+        ?: return null
+
+    fun fieldValue(name: String): String? =
+        form.getElementsByAttributeValue("name", name).firstOrNull()?.attr("value")?.takeIf { it.isNotBlank() }
+
+    val action = form.attr("action").trim().takeIf { it.isNotBlank() }
+        ?: "/api.php?r=password/settings"
+    // Без CSRF отправка заведомо не пройдёт: не подставляем пустой токен.
+    val csrf = fieldValue("YII_CSRF_TOKEN")
+        ?: fallbackCsrf?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val r = fieldValue("r")
+        ?: Regex("""[?&]r=([^&]+)""").find(action)?.groupValues?.get(1)
+        ?: "password/settings"
+    val submitValue = fieldValue("yt0") ?: "Сменить"
+    val fields = form.getElementsByTag("input")
+        .map { it.attr("name") }
+        .filter { it.isNotBlank() }
+        .distinct()
+    val requirements = doc.selectFirst(".page-message")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+
+    val uiForm = PasswordChangeForm(
+        action = action,
+        csrf = csrf,
+        fields = fields,
+        requirements = requirements,
+        r = r,
+        submitName = "yt0",
+        submitValue = submitValue,
+    )
+    val pending = PendingChange(login, action, csrf, r, "yt0", submitValue)
+    return uiForm to pending
+}
+
+private fun fallbackPasswordForm(
+    login: String,
+    csrf: String?,
+): Pair<PasswordChangeForm, PendingChange>? {
+    // Fallback допустим только с реальным CSRF: пустой токен гарантирует отказ.
+    val token = csrf?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val action = "/api.php?r=password/settings"
+    return PasswordChangeForm(
+        action = action,
+        csrf = token,
+        fields = listOf("pass", "newpass", "newpassconfirm"),
+    ) to PendingChange(login, action, token, "password/settings", "yt0", "Сменить")
+}
+
+/**
+ * Токен смены пароля теряется, когда проверка нового пароля выполняется
+ * через attemptLogin → login(): тот очищает сессию вместе с pendingChanges.
+ * Восстанавливать токен нужно только когда пароль НЕ подтверждён и НЕ сменён
+ * (`passwordChanged = false`): при passwordChanged = true прежняя сессия и
+ * форма уже бесполезны, а при успехе токен очищается самим login().
+ */
+internal fun shouldRestorePendingChange(result: LoginResult): Boolean =
+    result is LoginResult.Failure && !result.passwordChanged
