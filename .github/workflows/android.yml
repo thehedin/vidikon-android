@@ -31,7 +31,12 @@ jobs:
           # (такого пакета больше нет), поэтому ставим компоненты напрямую.
           SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"
+          # Пакет SDK называется android-37.0, а Gradle (compileSdk 37) ищет
+          # каталог android-37 — как в локальном SDK, делаем алиас.
+          if [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+          fi
 
       - name: Decode signing key
         env:
