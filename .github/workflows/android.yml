@@ -103,9 +103,7 @@ jobs:
             "- Версия: $VERSION (versionCode $BUILD)" \
             "- Коммит: \`$SHA\`" \
             "- Минимум: Android 7.0 (API 24)" \
-            "- SHA-256: \`$CHECKSUM\`" \
-            "" \
-            "Приложение неофициальное и не связано с провайдером.")
+            "- SHA-256: \`$CHECKSUM\`")
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes >/dev/null 2>&1 || true
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
