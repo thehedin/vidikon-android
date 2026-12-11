@@ -1,6 +1,9 @@
 # Gradle / Android
 .gradle/
 build/
+*.apk
+*.aab
+.env
 local.properties
 captures/
 .externalNativeBuild/
