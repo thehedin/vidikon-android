@@ -14,6 +14,7 @@ captures/
 tools/
 
 # Ключ подписи и пароли — только локально и в CI-секретах
+keys/
 *.jks
 *.keystore
 keystore.properties
