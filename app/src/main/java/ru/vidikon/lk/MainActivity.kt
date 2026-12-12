@@ -1005,15 +1005,16 @@ fun TariffChangeContent(
             ) {
                 Text(text = "звоните", style = textStyle)
             }
-        }
-        // Кнопка появляется, только если кабинет подтвердил доступность смены
-        // тарифа для этого аккаунта (step=1 вернул учётные записи).
-        if (state.tariffAvailable == true) {
-            Button(
-                onClick = onOpenTariffList,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(text = "Изменить", style = textStyle)
+            // «Изменить» в одной строке с «звоните»: на узких экранах строка
+            // аккуратно переносится (FlowRow), без отдельной висящей кнопки.
+            if (state.tariffAvailable == true) {
+                Text(text = "или", style = textStyle)
+                Button(
+                    onClick = onOpenTariffList,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(text = "Изменить", style = textStyle)
+                }
             }
         }
     }
@@ -1046,21 +1047,21 @@ fun TariffListContent(
                 Text("Повторить")
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.tariffOptions) { option ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(text = option.name, style = MaterialTheme.typography.titleMedium)
-                        if (option.description.isNotBlank()) {
-                            Text(text = option.description, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text(text = option.fee, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { onSelect(option) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Выбрать")
-                        }
+        // Без LazyColumn: внешний verticalScroll не дружит с вложенным
+        // ленивым списком (краш на измерении), а тарифов всегда немного.
+        state.tariffOptions.forEach { option ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(text = option.name, style = MaterialTheme.typography.titleMedium)
+                    if (option.description.isNotBlank()) {
+                        Text(text = option.description, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(text = option.fee, style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { onSelect(option) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Выбрать")
                     }
                 }
             }
