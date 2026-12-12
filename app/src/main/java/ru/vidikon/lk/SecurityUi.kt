@@ -741,6 +741,17 @@ private fun PinAuthDialog(
                         BiometricManager.Authenticators.BIOMETRIC_WEAK,
                     ) == BiometricManager.BIOMETRIC_SUCCESS
                 ) {
+                    // Отпечаток — приоритетный способ подтверждения: при
+                    // открытии диалога сканер вызывается сам, поле PIN-кода
+                    // остаётся запасным вариантом.
+                    LaunchedEffect(biometricEnabled) {
+                        if (activity != null) {
+                            showBiometricPrompt(
+                                activity = activity,
+                                onSuccess = onSuccess,
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = {
                             showBiometricPrompt(
@@ -749,7 +760,7 @@ private fun PinAuthDialog(
                             )
                         },
                     ) {
-                        Text("Подтвердить отпечатком или лицом")
+                        Text("Fingerprint")
                     }
                 }
             }
