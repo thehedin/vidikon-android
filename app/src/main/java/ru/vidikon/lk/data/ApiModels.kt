@@ -82,6 +82,31 @@ data class ServiceAccount(
     val address: String? = null,
 )
 
+/** Учётная запись из step=1 смены тарифа. */
+data class TariffChangeAccount(
+    val vgid: String,
+    val account: String,
+    val currentTariff: String,
+    val fee: String,
+)
+
+/** Тариф, доступный для смены, из step=2. */
+data class TariffOption(
+    val tarid: String,
+    val name: String,
+    val description: String,
+    val fee: String,
+)
+
+/** Данные step=3: форма подтверждения смены тарифа. */
+data class TariffChangeInfo(
+    val vgid: String,
+    val tarid: String,
+    val account: String,
+    val tariff: String,
+    val defaultDate: String,
+)
+
 /** Данные нативной формы добровольной блокировки, полученные со страницы кабинета. */
 data class VoluntaryBlockForm(
     val agreement: String? = null,

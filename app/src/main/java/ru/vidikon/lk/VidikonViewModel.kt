@@ -36,6 +36,9 @@ import ru.vidikon.lk.data.ProfileRules
 import ru.vidikon.lk.data.ProfileState
 import ru.vidikon.lk.data.ProfileStore
 import ru.vidikon.lk.data.PromisedPaymentInfo
+import ru.vidikon.lk.data.TariffChangeAccount
+import ru.vidikon.lk.data.TariffChangeInfo
+import ru.vidikon.lk.data.TariffOption
 import ru.vidikon.lk.data.SecurityStore
 import ru.vidikon.lk.data.ServiceAccount
 import ru.vidikon.lk.data.SessionExpiredException
@@ -123,6 +126,19 @@ data class UiState(
     val voluntaryBusy: Boolean = false,
     val voluntaryMessage: String? = null,
     val voluntaryCompleted: Boolean = false,
+    val tariffAccounts: List<TariffChangeAccount> = emptyList(),
+    val tariffOptions: List<TariffOption> = emptyList(),
+    val tariffVgid: String? = null,
+    val tariffListBusy: Boolean = false,
+    val tariffListMessage: String? = null,
+    val selectedTariff: TariffOption? = null,
+    val tariffChangeInfo: TariffChangeInfo? = null,
+    val tariffChangeBusy: Boolean = false,
+    val tariffChangeMessage: String? = null,
+    /** true — tariffChangeMessage подтверждает успешное действие; в UI он не красный. */
+    val tariffChangeMessageSuccess: Boolean = false,
+    /** null — проверка доступности ещё идёт; true/false — результат проверки. */
+    val tariffAvailable: Boolean? = null,
     /** Сохранённые абоненты. Пароли здесь только для внутреннего использования. */
     val savedProfiles: List<Profile> = emptyList(),
     val activeProfileId: String? = null,
@@ -155,6 +171,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private var paymentJob: Job? = null
     /** Активная операция добровольной блокировки. */
     private var voluntaryJob: Job? = null
+    private var tariffJob: Job? = null
 
     /** Номер последней загрузки: ответ старого периода не должен затирать новый. */
     private var loadGeneration = 0
@@ -757,6 +774,126 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(voluntaryPreview = null)
     }
 
+    // MARK: Смена тарифного плана
+
+    fun checkTariffAvailability() {
+        if (isSessionBusy() || uiState.tariffListBusy || uiState.tariffChangeBusy) return
+        sessionScope.launch {
+            try {
+                readSession { repository.tariffChangeAccounts() }
+                uiState = uiState.copy(tariffAvailable = true)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(tariffAvailable = false)
+            }
+        }
+    }
+
+    fun closeTariffScreens() {
+        if (tariffJob?.isActive == true) return
+        uiState = uiState.copy(
+            tariffAccounts = emptyList(),
+            tariffOptions = emptyList(),
+            tariffVgid = null,
+            tariffListMessage = null,
+            selectedTariff = null,
+            tariffChangeInfo = null,
+            tariffChangeMessage = null,
+        )
+    }
+
+    fun openTariffList() {
+        if (isSessionBusy() || uiState.tariffListBusy) return
+        uiState = uiState.copy(
+            tariffListBusy = true,
+            tariffListMessage = null,
+        )
+        sessionScope.launch {
+            try {
+                val accounts = readSession { repository.tariffChangeAccounts() }
+                // step=1 отражает сессию: первый vgid — учётная запись активного
+                // абонента (у других логинов будут свои).
+                val options = readSession { repository.tariffOptions(vgid = accounts.first().vgid) }
+                uiState = uiState.copy(
+                    tariffAccounts = accounts,
+                    tariffVgid = accounts.first().vgid,
+                    tariffOptions = options,
+                    tariffListBusy = false,
+                )
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    tariffListBusy = false,
+                    tariffListMessage = exception.message ?: "Не удалось загрузить тарифы",
+                )
+            }
+        }.also { tariffJob = it }
+    }
+
+    fun selectTariff(option: TariffOption) {
+        val vgid = uiState.tariffVgid
+        if (isSessionBusy() || uiState.tariffChangeBusy || vgid.isNullOrEmpty()) return
+        uiState = uiState.copy(
+            selectedTariff = option,
+            tariffChangeInfo = null,
+            tariffChangeMessage = null,
+            tariffChangeBusy = true,
+        )
+        sessionScope.launch {
+            try {
+                val info = readSession { repository.tariffChangeInfo(vgid = vgid, tarid = option.tarid) }
+                uiState = uiState.copy(tariffChangeInfo = info, tariffChangeBusy = false)
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    tariffChangeBusy = false,
+                    tariffChangeMessage = exception.message ?: "Не удалось открыть форму смены тарифа",
+                )
+            }
+        }.also { tariffJob = it }
+    }
+
+    fun submitTariffChange(date: String) {
+        val info = uiState.tariffChangeInfo
+        if (isSessionBusy() || uiState.tariffChangeBusy || info == null) return
+        uiState = uiState.copy(
+            tariffChangeBusy = true,
+            tariffChangeMessage = null,
+        )
+        sessionScope.launch {
+            try {
+                val message = readSession {
+                    repository.submitTariffChange(vgid = info.vgid, tarid = info.tarid, date = date)
+                }
+                // Успех: сообщение показывает вкладка подтверждения (не красное).
+                uiState = uiState.copy(
+                    tariffChangeBusy = false,
+                    tariffOptions = emptyList(),
+                    tariffChangeMessage = message,
+                    tariffChangeMessageSuccess = true,
+                )
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    tariffChangeBusy = false,
+                    tariffChangeMessage = exception.message ?: "Не удалось запланировать смену тарифа",
+                )
+            }
+        }.also { tariffJob = it }
+    }
+
     fun closeVoluntaryBlock() {
         // Подтверждение блокировки уже в полёте: «Назад» не должен обнулять
         // busy, иначе подтверждение можно отправить второй раз и израсходовать
@@ -1095,6 +1232,18 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 message = null,
                 profileMessage = null,
                 successMessage = null,
+                // Состояние смены тарифа относится к профилю: сбрасываем,
+                // доступность перепроверяем после входа нового абонента.
+                tariffAvailable = null,
+                tariffAccounts = emptyList(),
+                tariffOptions = emptyList(),
+                tariffVgid = null,
+                tariffListBusy = false,
+                tariffListMessage = null,
+                selectedTariff = null,
+                tariffChangeInfo = null,
+                tariffChangeBusy = false,
+                tariffChangeMessage = null,
             )
             when (val start = startSession(target)) {
                 is SessionStart.Ready -> {

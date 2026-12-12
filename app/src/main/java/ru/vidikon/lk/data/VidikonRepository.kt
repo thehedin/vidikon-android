@@ -79,6 +79,16 @@ class VidikonRepository(
 
     suspend fun voluntaryBlockForm(): VoluntaryBlockForm = client.voluntaryBlockForm()
 
+    suspend fun tariffChangeAccounts(): List<TariffChangeAccount> = client.tariffChangeAccounts()
+
+    suspend fun tariffOptions(vgid: String): List<TariffOption> = client.tariffOptions(vgid)
+
+    suspend fun tariffChangeInfo(vgid: String, tarid: String): TariffChangeInfo =
+        client.tariffChangeInfo(vgid, tarid)
+
+    suspend fun submitTariffChange(vgid: String, tarid: String, date: String): String =
+        client.submitTariffChange(vgid, tarid, date)
+
     suspend fun submitVoluntaryBlock(
         form: VoluntaryBlockForm,
         startDate: String,
