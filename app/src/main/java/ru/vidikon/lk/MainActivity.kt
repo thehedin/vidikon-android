@@ -1013,7 +1013,7 @@ fun TariffChangeContent(
                     onClick = onOpenTariffList,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Text(text = "Изменить", style = textStyle)
+                    Text(text = "изменить", style = textStyle)
                 }
             }
         }
@@ -1124,6 +1124,9 @@ fun TariffConfirmContent(
                 value = date,
                 modifier = Modifier.weight(1f),
                 minMillis = minMillis,
+                // Календарь открывается на ранее выбранной дате, а если её ещё
+                // нет — сразу на 1-м числе следующего месяца (первом доступном).
+                initialMillis = ymdToUtcMillis(date)?.takeIf { it >= minMillis } ?: minMillis,
                 onSelect = { date = it },
             )
         }
@@ -1158,6 +1161,22 @@ private fun firstOfNextMonthUtcMillis(): Long {
         set(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1, 1)
     }
     return next.timeInMillis
+}
+
+/** «ГГГГ-ММ-ДД» в UTC-миллисекундах шкалы DatePicker; null для некорректных дат. */
+private fun ymdToUtcMillis(value: String): Long? {
+    val parts = value.split("-")
+    if (parts.size != 3) return null
+    val (year, month, day) = parts.map { it.toIntOrNull() ?: return null }
+    val c = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(year, month - 1, day)
+    }
+    // Calendar нормализует переполнение (13-й месяц, 32-е число):
+    // некорректные даты отсеиваем проверкой, что компоненты не «уехали».
+    return if (c.get(Calendar.YEAR) == year && c.get(Calendar.MONTH) == month - 1 &&
+        c.get(Calendar.DAY_OF_MONTH) == day
+    ) c.timeInMillis else null
 }
 
 /** Подпись нижней вкладки: всегда одна строка и одна высота у всех кнопок. */
@@ -2781,6 +2800,7 @@ private fun DateField(
     value: String,
     modifier: Modifier = Modifier,
     minMillis: Long? = null,
+    initialMillis: Long? = null,
     onSelect: (String) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
@@ -2800,6 +2820,10 @@ private fun DateField(
     )
     if (showPicker) {
         val state = rememberDatePickerState(
+            // initialMillis: дата, на которой календарь открывается
+            // (для смены тарифа — ранее выбранный день или 1-е число следующего
+            // месяца, если выбранного ещё нет).
+            initialSelectedDateMillis = initialMillis,
             selectableDates = object : androidx.compose.material3.SelectableDates {
                 override fun isSelectableDate(utcTimeMillis: Long): Boolean =
                     minMillis?.let { utcTimeMillis >= it } ?: true
