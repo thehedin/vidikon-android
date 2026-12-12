@@ -665,7 +665,7 @@ class CabinetClient {
         return "Смена тарифного плана запланирована"
     }
 
-    private fun parseTariffChangeAccounts(html: String): List<TariffChangeAccount> {
+internal fun parseTariffChangeAccounts(html: String): List<TariffChangeAccount> {
         val doc = Jsoup.parse(html)
         val accounts = mutableListOf<TariffChangeAccount>()
         for (row in doc.select("tr[class*=tariff-changing-vgroups]")) {
@@ -685,7 +685,7 @@ class CabinetClient {
         return accounts
     }
 
-    private fun parseTariffOptions(html: String): List<TariffOption> {
+internal fun parseTariffOptions(html: String): List<TariffOption> {
         val doc = Jsoup.parse(html)
         val options = mutableListOf<TariffOption>()
         for (row in doc.select("tr:has(a[href*=tariffChanging])")) {
@@ -704,7 +704,7 @@ class CabinetClient {
         return options
     }
 
-    private fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
+internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         val doc = Jsoup.parse(html)
         val vgid = doc.selectFirst("#params_2_vgid")?.attr("value")?.trim().orEmpty()
         val tarid = doc.selectFirst("#params_3_tarid")?.attr("value")?.trim().orEmpty()
