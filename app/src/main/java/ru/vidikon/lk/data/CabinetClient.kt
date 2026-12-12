@@ -589,6 +589,138 @@ class CabinetClient {
         return info
     }
 
+    // MARK: Смена тарифного плана
+
+    /** step=1: учётные записи активной сессии, по которым доступна смена тарифа. */
+    suspend fun tariffChangeAccounts(): List<TariffChangeAccount> {
+        val page = fetch(fullUrl("/api.php?r=internet/tariffChanging&step=1").toString())
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val accounts = parseTariffChangeAccounts(page.html)
+        if (accounts.isEmpty()) {
+            throw IllegalStateException("Смена тарифа недоступна для этого аккаунта")
+        }
+        return accounts
+    }
+
+    /** step=2: тарифы, доступные для смены у выбранной учётной записи. */
+    suspend fun tariffOptions(vgid: String): List<TariffOption> {
+        val url = fullUrl("/api.php").newBuilder()
+            .addQueryParameter("r", "internet/tariffChanging")
+            .addQueryParameter("step", "2")
+            .addQueryParameter("params[2][vgid]", vgid)
+            .build()
+        val page = fetch(url.toString())
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val options = parseTariffOptions(page.html)
+        if (options.isEmpty()) {
+            throw IllegalStateException("Тарифы, доступные для смены, не найдены")
+        }
+        return options
+    }
+
+    /** step=3: страница подтверждения — учётная запись, тариф, дата по умолчанию. */
+    suspend fun tariffChangeInfo(vgid: String, tarid: String): TariffChangeInfo {
+        val url = fullUrl("/api.php").newBuilder()
+            .addQueryParameter("r", "internet/tariffChanging")
+            .addQueryParameter("step", "3")
+            .addQueryParameter("params[2][vgid]", vgid)
+            .addQueryParameter("params[3][tarid]", tarid)
+            .build()
+        val page = fetch(url.toString())
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        return parseTariffChangeInfo(page.html)
+            ?: throw IllegalStateException("Не удалось разобрать форму смены тарифа")
+    }
+
+    /** POST step=4: планирует смену тарифа на выбранную дату. */
+    suspend fun submitTariffChange(vgid: String, tarid: String, date: String): String {
+        val url = fullUrl("/api.php").newBuilder()
+            .addQueryParameter("r", "internet/tariffChanging")
+            .addQueryParameter("step", "3")
+            .addQueryParameter("params[2][vgid]", vgid)
+            .addQueryParameter("params[3][tarid]", tarid)
+            .build()
+        val page = submit(
+            url.toString(),
+            mapOf(
+                "language" to "ru",
+                "step" to "4",
+                "params[2][vgid]" to vgid,
+                "params[3][tarid]" to tarid,
+                "r" to "internet/tariffChanging",
+                "params[4][changetime]" to date,
+                "yt0" to "Сменить",
+            ),
+            referer = url.toString(),
+        )
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        // Форма смены всё ещё на странице — кабинет вернул ошибку.
+        if (page.html.contains("changeTarBtn")) {
+            throw IllegalStateException(errorText(page.html) ?: "Не удалось запланировать смену тарифа")
+        }
+        return "Смена тарифного плана запланирована"
+    }
+
+    private fun parseTariffChangeAccounts(html: String): List<TariffChangeAccount> {
+        val doc = Jsoup.parse(html)
+        val accounts = mutableListOf<TariffChangeAccount>()
+        for (row in doc.select("tr[class*=tariff-changing-vgroups]")) {
+            val vgid = Regex("tariff-changing-vgroups-(\\d+)").find(row.attr("class"))?.groupValues?.get(1)
+                ?: continue
+            val link = row.selectFirst("a[href*=tariffChanging]") ?: continue
+            val cells = row.select("td")
+            accounts.add(
+                TariffChangeAccount(
+                    vgid = vgid,
+                    account = link.text().trim(),
+                    currentTariff = cells.getOrNull(1)?.text()?.trim().orEmpty(),
+                    fee = cells.getOrNull(2)?.text()?.trim().orEmpty(),
+                ),
+            )
+        }
+        return accounts
+    }
+
+    private fun parseTariffOptions(html: String): List<TariffOption> {
+        val doc = Jsoup.parse(html)
+        val options = mutableListOf<TariffOption>()
+        for (row in doc.select("tr:has(a[href*=tariffChanging])")) {
+            val link = row.selectFirst("a[href*=tariffChanging]") ?: continue
+            val tarid = Regex("tarid%5D=(\\d+)").find(link.attr("href"))?.groupValues?.get(1) ?: continue
+            val cells = row.select("td")
+            options.add(
+                TariffOption(
+                    tarid = tarid,
+                    name = link.text().trim(),
+                    description = cells.getOrNull(1)?.text()?.trim().orEmpty(),
+                    fee = cells.getOrNull(2)?.text()?.trim().orEmpty(),
+                ),
+            )
+        }
+        return options
+    }
+
+    private fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
+        val doc = Jsoup.parse(html)
+        val vgid = doc.selectFirst("#params_2_vgid")?.attr("value")?.trim().orEmpty()
+        val tarid = doc.selectFirst("#params_3_tarid")?.attr("value")?.trim().orEmpty()
+        if (vgid.isEmpty() || tarid.isEmpty()) return null
+        val account = Regex("(?s)Учётная запись:.*?<strong>([^<]+)</strong>").find(html)?.groupValues?.get(1)?.trim().orEmpty()
+        val tariff = Regex("(?s)Выбранный тарифный план:.*?<strong>([^<]+)</strong>").find(html)?.groupValues?.get(1)?.trim().orEmpty()
+        val defaultDate = doc.selectFirst("#params_4_changetime")?.attr("value")?.trim().orEmpty()
+        return TariffChangeInfo(
+            vgid = vgid,
+            tarid = tarid,
+            account = account,
+            tariff = tariff,
+            defaultDate = defaultDate,
+        )
+    }
+
     /** Загружает страницу добровольной блокировки с уже выбранными договором и учётной записью. */
     suspend fun voluntaryBlockForm(): VoluntaryBlockForm {
         val agrmid = currentAgreementId()

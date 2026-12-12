@@ -159,6 +159,7 @@ import ru.vidikon.lk.data.Payment
 import ru.vidikon.lk.data.PaymentFormInfo
 import ru.vidikon.lk.data.Profile
 import ru.vidikon.lk.data.ProfileInfo
+import ru.vidikon.lk.data.TariffOption
 import ru.vidikon.lk.data.ProfileRules
 import ru.vidikon.lk.data.PromisedPaymentInfo
 import ru.vidikon.lk.data.SecuritySettings
@@ -950,9 +951,17 @@ fun PasswordChangeContent(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TariffChangeContent() {
+fun TariffChangeContent(
+    state: UiState,
+    onCheckAvailability: () -> Unit,
+    onOpenTariffList: () -> Unit,
+) {
     val context = LocalContext.current
     val textStyle = MaterialTheme.typography.labelLarge
+
+    // Доступность смены тарифа спрашиваем у кабинета при каждом открытии:
+    // у части аккаунтов step=1 не возвращает учётных записей.
+    LaunchedEffect(Unit) { onCheckAvailability() }
 
     Column(
         modifier = Modifier
@@ -997,11 +1006,157 @@ fun TariffChangeContent() {
                 Text(text = "звоните", style = textStyle)
             }
         }
+        // Кнопка появляется, только если кабинет подтвердил доступность смены
+        // тарифа для этого аккаунта (step=1 вернул учётные записи).
+        if (state.tariffAvailable == true) {
+            Button(
+                onClick = onOpenTariffList,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(text = "Изменить", style = textStyle)
+            }
+        }
     }
 }
 
 private enum class HomeSubScreen {
-    PAY, PROMISED, HISTORY, PASSWORD, TARIFF, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE
+    PAY, PROMISED, HISTORY, PASSWORD, TARIFF, TARIFF_LIST, TARIFF_CONFIRM, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE
+}
+
+/** Экран «Тарифы, доступные для смены» (step=2 сайта). */
+@Composable
+fun TariffListContent(
+    state: UiState,
+    onSelect: (TariffOption) -> Unit,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.tariffListBusy && state.tariffOptions.isEmpty()) {
+            Text(text = "Загружаем тарифы…", style = MaterialTheme.typography.bodyMedium)
+            CircularProgressIndicator()
+        }
+        state.tariffListMessage?.let { message ->
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(state.tariffOptions) { option ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(text = option.name, style = MaterialTheme.typography.titleMedium)
+                        if (option.description.isNotBlank()) {
+                            Text(text = option.description, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(text = option.fee, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { onSelect(option) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Выбрать")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Экран подтверждения смены тарифа (step=3 сайта). */
+@Composable
+fun TariffConfirmContent(
+    state: UiState,
+    onSubmit: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val info = state.tariffChangeInfo
+    var date by rememberSaveable { mutableStateOf(info?.defaultDate.orEmpty()) }
+    // Дата не раньше 1-го числа следующего месяца (как на сайте).
+    val minMillis = remember { firstOfNextMonthUtcMillis() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (info == null) {
+            if (state.tariffChangeBusy) {
+                Text(text = "Готовим форму смены тарифа…", style = MaterialTheme.typography.bodyMedium)
+                CircularProgressIndicator()
+            } else {
+                Text(
+                    text = state.tariffChangeMessage
+                        ?: "Форма смены тарифа недоступна. Вернитесь к списку тарифов.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            return@Column
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "Внимание! Смена тарифного плана разрешена не ранее 1-го числа следующего календарного месяца после последней запланированной смены тарифа!",
+                modifier = Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        ReadOnlyField(label = "Учётная запись", value = info.account)
+        ReadOnlyField(label = "Выбранный тарифный план", value = info.tariff)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Дата смены тарифного плана:",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            DateField(
+                label = "Дата",
+                value = date,
+                modifier = Modifier.weight(1f),
+                minMillis = minMillis,
+                onSelect = { date = it },
+            )
+        }
+        state.tariffChangeMessage?.let { message ->
+            Text(
+                text = message,
+                color = if (state.tariffChangeMessageSuccess) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
+            )
+        }
+        Button(
+            onClick = { onSubmit(date) },
+            enabled = date.isNotBlank() && !state.tariffChangeBusy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Сменить")
+        }
+        Button(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+            Text("Отменить")
+        }
+    }
+}
+
+/** Первое число следующего месяца в UTC-миллисекундах (шкала DatePicker). */
+private fun firstOfNextMonthUtcMillis(): Long {
+    val today = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    val next = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1, 1)
+    }
+    return next.timeInMillis
 }
 
 /** Подпись нижней вкладки: всегда одна строка и одна высота у всех кнопок. */
@@ -1130,6 +1285,8 @@ fun HomeScreen(
         state.paymentBusy,
         state.passwordChangeBusy,
         state.voluntaryBusy,
+        state.tariffListBusy,
+        state.tariffChangeBusy,
     ) {
         val target = subScreen ?: return@LaunchedEffect
         if (loadAttemptedFor == target) return@LaunchedEffect
@@ -1137,6 +1294,8 @@ fun HomeScreen(
             HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
             HomeSubScreen.PASSWORD -> state.passwordChangeBusy
             HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
+            HomeSubScreen.TARIFF_LIST -> state.tariffListBusy
+            HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeBusy
             // У остальных подэкранов загружаемой формы нет.
             else -> return@LaunchedEffect
         }
@@ -1144,6 +1303,8 @@ fun HomeScreen(
             HomeSubScreen.PAY -> state.paymentForm != null
             HomeSubScreen.PROMISED -> state.promisedInfo != null
             HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
+            HomeSubScreen.TARIFF_LIST -> state.tariffOptions.isNotEmpty()
+            HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeInfo != null
             else -> state.voluntaryForm != null
         }
         if (loaded) return@LaunchedEffect
@@ -1163,6 +1324,7 @@ fun HomeScreen(
             HomeSubScreen.PROMISED -> vm.openPromisedPayment()
             HomeSubScreen.PASSWORD -> vm.openPasswordChange()
             HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
+            HomeSubScreen.TARIFF_LIST -> vm.openTariffList()
             else -> Unit
         }
     }
@@ -1170,9 +1332,13 @@ fun HomeScreen(
     val closeSubScreen: () -> Unit = {
         // Пока запрос в полёте, «Назад» только скрыл бы экран: busy остался бы
         // висеть, а поздний ответ изменил бы уже другой экран.
-        val busy = state.paymentBusy || state.passwordChangeBusy || state.voluntaryBusy
+        val busy = state.paymentBusy || state.passwordChangeBusy ||
+            state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy
         if (!busy) {
             if (subScreen == HomeSubScreen.ADD_PROFILE) vm.clearProfileMessage()
+            if (subScreen == HomeSubScreen.TARIFF_LIST || subScreen == HomeSubScreen.TARIFF_CONFIRM) {
+                vm.closeTariffScreens()
+            }
             subScreen = null
             vm.closePayment()
             vm.closeVoluntaryBlock()
@@ -1551,6 +1717,8 @@ fun HomeScreen(
                             HomeSubScreen.HISTORY -> stringResource(R.string.payment_history_title)
                             HomeSubScreen.PASSWORD -> "Изменение пароля"
                             HomeSubScreen.TARIFF -> "Смена тарифного плана"
+                            HomeSubScreen.TARIFF_LIST -> "Тарифы, доступные для смены"
+                            HomeSubScreen.TARIFF_CONFIRM -> "Смена тарифного плана"
                             HomeSubScreen.NOTIFICATION_SETTINGS -> "Настройка рассылок"
                             HomeSubScreen.VOLUNTARY -> "Добровольная блокировка"
                             HomeSubScreen.ADD_PROFILE -> "Добавить новый договор"
@@ -1611,7 +1779,27 @@ fun HomeScreen(
                         },
                         onRetry = { vm.openPasswordChange() },
                     )
-                    HomeSubScreen.TARIFF -> TariffChangeContent()
+                    HomeSubScreen.TARIFF -> TariffChangeContent(
+                        state = state,
+                        onCheckAvailability = { vm.checkTariffAvailability() },
+                        onOpenTariffList = {
+                            vm.openTariffList()
+                            subScreen = HomeSubScreen.TARIFF_LIST
+                        },
+                    )
+                    HomeSubScreen.TARIFF_LIST -> TariffListContent(
+                        state = state,
+                        onSelect = { option ->
+                            vm.selectTariff(option)
+                            subScreen = HomeSubScreen.TARIFF_CONFIRM
+                        },
+                        onRetry = { vm.openTariffList() },
+                    )
+                    HomeSubScreen.TARIFF_CONFIRM -> TariffConfirmContent(
+                        state = state,
+                        onSubmit = { date -> vm.submitTariffChange(date) },
+                        onCancel = { subScreen = null },
+                    )
                     HomeSubScreen.ADD_PROFILE -> AddProfileContent(
                         busy = state.profileBusy,
                         message = state.profileMessage,
@@ -2591,6 +2779,7 @@ private fun DateField(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
+    minMillis: Long? = null,
     onSelect: (String) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
@@ -2609,7 +2798,12 @@ private fun DateField(
         },
     )
     if (showPicker) {
-        val state = rememberDatePickerState()
+        val state = rememberDatePickerState(
+            selectableDates = object : androidx.compose.material3.SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    minMillis?.let { utcTimeMillis >= it } ?: true
+            },
+        )
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
