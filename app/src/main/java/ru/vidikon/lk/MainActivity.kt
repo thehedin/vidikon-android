@@ -1181,28 +1181,22 @@ fun MarketAlbumsContent(
                 Text("Повторить")
             }
         }
-        // Кнопки-картинки друг за другом, как на странице VK-маркета.
+        // Кнопки-картинки друг за другом, как на странице VK-маркета:
+        // названия уже нарисованы на обложках — подпись не нужна.
         state.marketAlbums.forEach { album ->
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpenAlbum(album) },
             ) {
-                Column {
-                    AsyncImage(
-                        model = album.coverUrl,
-                        contentDescription = album.title,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1.93f),
-                        contentScale = ContentScale.FillWidth,
-                    )
-                    Text(
-                        text = album.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
+                AsyncImage(
+                    model = album.coverUrl,
+                    contentDescription = album.title,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.93f),
+                    contentScale = ContentScale.FillWidth,
+                )
             }
         }
     }
