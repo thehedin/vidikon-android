@@ -39,6 +39,7 @@ data class ProfileInfo(
 class VidikonRepository(
     private val client: CabinetClient = CabinetClient(),
     private val vkClient: VkClient = VkClient(),
+    private val market: MarketClient = MarketClient(),
 ) {
     suspend fun login(login: String, password: String): LoginResult = client.login(login, password)
 
@@ -102,6 +103,11 @@ class VidikonRepository(
     suspend fun profile(): ProfileInfo = client.profile()
 
     suspend fun vkPosts(limit: Int = VK_WALL_POSTS): List<VkPost> = vkClient.latestPosts(limit)
+
+    /** Каталог тарифов из VK-маркета сообщества: подборки и их товары. */
+    suspend fun marketAlbums(): List<MarketAlbum> = market.albums()
+
+    suspend fun marketProducts(albumId: String): List<MarketProduct> = market.products(albumId)
 
     fun logout() = client.clearSession()
 }

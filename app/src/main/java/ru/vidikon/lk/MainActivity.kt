@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -151,7 +152,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import coil.compose.AsyncImage
 import ru.vidikon.lk.data.BalanceResponse
+import ru.vidikon.lk.data.MarketAlbum
+import ru.vidikon.lk.data.MarketProduct
 import ru.vidikon.lk.data.NotificationPreferences
 import ru.vidikon.lk.data.NotificationStateStore
 import ru.vidikon.lk.data.PasswordChangeForm
@@ -1021,7 +1025,8 @@ fun TariffChangeContent(
 }
 
 private enum class HomeSubScreen {
-    PAY, PROMISED, HISTORY, PASSWORD, TARIFF, TARIFF_LIST, TARIFF_CONFIRM, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE
+    PAY, PROMISED, HISTORY, PASSWORD, TARIFF, TARIFF_LIST, TARIFF_CONFIRM, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE,
+    MARKET_ALBUMS, MARKET_PRODUCTS, MARKET_PRODUCT,
 }
 
 /** Экран «Тарифы, доступные для смены» (step=2 сайта). */
@@ -1149,6 +1154,139 @@ fun TariffConfirmContent(
         }
         Button(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
             Text("Отменить")
+        }
+    }
+}
+
+/** Экран «Другие доступные тарифы»: подборки каталога VK-маркета. */
+@Composable
+fun MarketAlbumsContent(
+    state: UiState,
+    onOpenAlbum: (MarketAlbum) -> Unit,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (state.marketAlbumsBusy && state.marketAlbums.isEmpty()) {
+            Text(text = "Загружаем каталог…", style = MaterialTheme.typography.bodyMedium)
+            CircularProgressIndicator()
+        }
+        state.marketAlbumsMessage?.let { message ->
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+        }
+        // Кнопки-картинки друг за другом, как на странице VK-маркета.
+        state.marketAlbums.forEach { album ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenAlbum(album) },
+            ) {
+                Column {
+                    AsyncImage(
+                        model = album.coverUrl,
+                        contentDescription = album.title,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1.93f),
+                        contentScale = ContentScale.FillWidth,
+                    )
+                    Text(
+                        text = album.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Список тарифов выбранной подборки: фото, название, цена. */
+@Composable
+fun MarketProductsContent(
+    state: UiState,
+    onOpenProduct: (MarketProduct) -> Unit,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.marketProductsBusy && state.marketProducts.isEmpty()) {
+            Text(text = "Загружаем тарифы…", style = MaterialTheme.typography.bodyMedium)
+            CircularProgressIndicator()
+        }
+        state.marketProductsMessage?.let { message ->
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+        }
+        state.marketProducts.forEach { product ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenProduct(product) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AsyncImage(
+                        model = product.imageUrl,
+                        contentDescription = product.title,
+                        modifier = Modifier.size(width = 84.dp, height = 100.dp),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(text = product.title, style = MaterialTheme.typography.titleMedium)
+                        product.price?.takeIf { it.isNotBlank() }?.let {
+                            Text(text = it, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Карточка товара: большая картинка, цена и полное описание. */
+@Composable
+fun MarketProductContent(product: MarketProduct?) {
+    if (product == null) return
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!product.imageUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = product.imageUrl,
+                contentDescription = product.title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 200.dp),
+                contentScale = ContentScale.Fit,
+            )
+        }
+        Text(text = product.title, style = MaterialTheme.typography.headlineSmall)
+        product.price?.takeIf { it.isNotBlank() }?.let {
+            Text(text = it, style = MaterialTheme.typography.titleMedium)
+        }
+        product.description?.takeIf { it.isNotBlank() }?.let { description ->
+            // Text сохраняет переносы строк описания с VK.
+            Text(text = description, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -1307,6 +1445,8 @@ fun HomeScreen(
         state.voluntaryBusy,
         state.tariffListBusy,
         state.tariffChangeBusy,
+        state.marketAlbumsBusy,
+        state.marketProductsBusy,
     ) {
         val target = subScreen ?: return@LaunchedEffect
         if (loadAttemptedFor == target) return@LaunchedEffect
@@ -1316,6 +1456,7 @@ fun HomeScreen(
             HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
             HomeSubScreen.TARIFF_LIST -> state.tariffListBusy
             HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeBusy
+            HomeSubScreen.MARKET_ALBUMS -> state.marketAlbumsBusy
             // У остальных подэкранов загружаемой формы нет.
             else -> return@LaunchedEffect
         }
@@ -1325,6 +1466,10 @@ fun HomeScreen(
             HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
             HomeSubScreen.TARIFF_LIST -> state.tariffOptions.isNotEmpty()
             HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeInfo != null
+            // После ошибки каталог не считается загруженным: экран покажет
+            // «Повторить», а эффект больше не перезапустится сам.
+            HomeSubScreen.MARKET_ALBUMS ->
+                state.marketAlbums.isNotEmpty() || state.marketAlbumsMessage != null
             else -> state.voluntaryForm != null
         }
         if (loaded) return@LaunchedEffect
@@ -1345,6 +1490,7 @@ fun HomeScreen(
             HomeSubScreen.PASSWORD -> vm.openPasswordChange()
             HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
             HomeSubScreen.TARIFF_LIST -> vm.openTariffList()
+            HomeSubScreen.MARKET_ALBUMS -> vm.openMarketAlbums()
             else -> Unit
         }
     }
@@ -1353,15 +1499,24 @@ fun HomeScreen(
         // Пока запрос в полёте, «Назад» только скрыл бы экран: busy остался бы
         // висеть, а поздний ответ изменил бы уже другой экран.
         val busy = state.paymentBusy || state.passwordChangeBusy ||
-            state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy
+            state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy ||
+            state.marketAlbumsBusy || state.marketProductsBusy
         if (!busy) {
-            if (subScreen == HomeSubScreen.ADD_PROFILE) vm.clearProfileMessage()
-            if (subScreen == HomeSubScreen.TARIFF_LIST || subScreen == HomeSubScreen.TARIFF_CONFIRM) {
-                vm.closeTariffScreens()
+            if (subScreen == HomeSubScreen.MARKET_PRODUCT) {
+                // С карточки товара «Назад» ведёт к списку товаров подборки.
+                subScreen = HomeSubScreen.MARKET_PRODUCTS
+            } else {
+                if (subScreen == HomeSubScreen.ADD_PROFILE) vm.clearProfileMessage()
+                if (subScreen == HomeSubScreen.TARIFF_LIST || subScreen == HomeSubScreen.TARIFF_CONFIRM) {
+                    vm.closeTariffScreens()
+                }
+                if (subScreen == HomeSubScreen.MARKET_ALBUMS || subScreen == HomeSubScreen.MARKET_PRODUCTS) {
+                    vm.closeMarketScreens()
+                }
+                subScreen = null
+                vm.closePayment()
+                vm.closeVoluntaryBlock()
             }
-            subScreen = null
-            vm.closePayment()
-            vm.closeVoluntaryBlock()
         }
     }
 
@@ -1655,6 +1810,7 @@ fun HomeScreen(
                             vm.openVoluntaryBlock()
                             subScreen = HomeSubScreen.VOLUNTARY
                         },
+                        onMarketAlbums = { subScreen = HomeSubScreen.MARKET_ALBUMS },
                     )
                     HomeTab.Notifications -> NotificationsContent(
                         vkPosts = state.vkPosts,
@@ -1742,6 +1898,9 @@ fun HomeScreen(
                             HomeSubScreen.NOTIFICATION_SETTINGS -> "Настройка рассылок"
                             HomeSubScreen.VOLUNTARY -> "Добровольная блокировка"
                             HomeSubScreen.ADD_PROFILE -> "Добавить новый договор"
+                            HomeSubScreen.MARKET_ALBUMS -> "Другие доступные тарифы"
+                            HomeSubScreen.MARKET_PRODUCTS -> state.marketAlbumTitle ?: "Тарифы"
+                            HomeSubScreen.MARKET_PRODUCT -> state.marketProduct?.title ?: "Тариф"
                             null -> ""
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -1819,6 +1978,25 @@ fun HomeScreen(
                         state = state,
                         onSubmit = { date -> vm.submitTariffChange(date) },
                         onCancel = { subScreen = null },
+                    )
+                    HomeSubScreen.MARKET_ALBUMS -> MarketAlbumsContent(
+                        state = state,
+                        onOpenAlbum = { album ->
+                            vm.openMarketAlbum(album)
+                            subScreen = HomeSubScreen.MARKET_PRODUCTS
+                        },
+                        onRetry = { vm.openMarketAlbums() },
+                    )
+                    HomeSubScreen.MARKET_PRODUCTS -> MarketProductsContent(
+                        state = state,
+                        onOpenProduct = { product ->
+                            vm.openMarketProduct(product)
+                            subScreen = HomeSubScreen.MARKET_PRODUCT
+                        },
+                        onRetry = { vm.retryMarketProducts() },
+                    )
+                    HomeSubScreen.MARKET_PRODUCT -> MarketProductContent(
+                        product = state.marketProduct,
                     )
                     HomeSubScreen.ADD_PROFILE -> AddProfileContent(
                         busy = state.profileBusy,
@@ -3323,6 +3501,7 @@ fun ServicesContent(
     onChangePassword: () -> Unit,
     onTariffChange: () -> Unit,
     onVoluntaryBlock: () -> Unit,
+    onMarketAlbums: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -3339,6 +3518,10 @@ fun ServicesContent(
         }
         if (accounts.isEmpty()) {
             Text("Услуг не найдено", style = MaterialTheme.typography.bodyMedium)
+            // Каталог VK не зависит от учётных записей: кнопка доступна всегда.
+            Button(onClick = onMarketAlbums, modifier = Modifier.fillMaxWidth()) {
+                Text("Другие доступные тарифы")
+            }
             return
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3363,6 +3546,12 @@ fun ServicesContent(
                             Text(text = it, style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                }
+            }
+            // Кнопка каталога сразу под карточкой учётки, с тем же отступом.
+            item {
+                Button(onClick = onMarketAlbums, modifier = Modifier.fillMaxWidth()) {
+                    Text("Другие доступные тарифы")
                 }
             }
         }

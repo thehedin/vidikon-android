@@ -39,6 +39,8 @@ import ru.vidikon.lk.data.PromisedPaymentInfo
 import ru.vidikon.lk.data.TariffChangeAccount
 import ru.vidikon.lk.data.TariffChangeInfo
 import ru.vidikon.lk.data.TariffOption
+import ru.vidikon.lk.data.MarketAlbum
+import ru.vidikon.lk.data.MarketProduct
 import ru.vidikon.lk.data.SecurityStore
 import ru.vidikon.lk.data.ServiceAccount
 import ru.vidikon.lk.data.SessionExpiredException
@@ -139,6 +141,17 @@ data class UiState(
     val tariffChangeMessageSuccess: Boolean = false,
     /** null — проверка доступности ещё идёт; true/false — результат проверки. */
     val tariffAvailable: Boolean? = null,
+    // Каталог тарифов из VK-маркета сообщества: подборки и товары.
+    val marketAlbums: List<MarketAlbum> = emptyList(),
+    val marketAlbumsBusy: Boolean = false,
+    val marketAlbumsMessage: String? = null,
+    val marketAlbumId: String? = null,
+    val marketAlbumTitle: String? = null,
+    val marketProducts: List<MarketProduct> = emptyList(),
+    val marketProductsBusy: Boolean = false,
+    val marketProductsMessage: String? = null,
+    /** Открытая карточка товара (детальный экран). */
+    val marketProduct: MarketProduct? = null,
     /** Сохранённые абоненты. Пароли здесь только для внутреннего использования. */
     val savedProfiles: List<Profile> = emptyList(),
     val activeProfileId: String? = null,
@@ -172,6 +185,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     /** Активная операция добровольной блокировки. */
     private var voluntaryJob: Job? = null
     private var tariffJob: Job? = null
+    /** Активная загрузка каталога VK-маркета (подборки или товары). */
+    private var marketJob: Job? = null
 
     /** Номер последней загрузки: ответ старого периода не должен затирать новый. */
     private var loadGeneration = 0
@@ -892,6 +907,90 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }.also { tariffJob = it }
+    }
+
+    /** Каталог «Другие доступные тарифы»: загрузка подборок из VK-маркета. */
+    fun openMarketAlbums() {
+        if (uiState.marketAlbumsBusy || uiState.marketProductsBusy) return
+        uiState = uiState.copy(
+            marketAlbumsBusy = true,
+            marketAlbumsMessage = null,
+        )
+        sessionScope.launch {
+            try {
+                val albums = repository.marketAlbums()
+                uiState = uiState.copy(
+                    marketAlbums = albums,
+                    marketAlbumsBusy = false,
+                )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    marketAlbumsBusy = false,
+                    marketAlbumsMessage = exception.message ?: "Не удалось загрузить каталог",
+                )
+            }
+        }.also { marketJob = it }
+    }
+
+    /** Товары выбранной подборки: загрузка при открытии экрана. */
+    fun openMarketAlbum(album: MarketAlbum) = loadMarketProducts(album.id, album.title)
+
+    /** Повтор после ошибки на экране товаров: та же подборка. */
+    fun retryMarketProducts() {
+        val albumId = uiState.marketAlbumId ?: return
+        val albumTitle = uiState.marketAlbumTitle
+        loadMarketProducts(albumId, albumTitle)
+    }
+
+    private fun loadMarketProducts(albumId: String, albumTitle: String?) {
+        if (uiState.marketAlbumsBusy || uiState.marketProductsBusy) return
+        uiState = uiState.copy(
+            marketAlbumId = albumId,
+            marketAlbumTitle = albumTitle,
+            marketProducts = emptyList(),
+            marketProductsBusy = true,
+            marketProductsMessage = null,
+            marketProduct = null,
+        )
+        sessionScope.launch {
+            try {
+                val products = repository.marketProducts(albumId)
+                uiState = uiState.copy(
+                    marketProducts = products,
+                    marketProductsBusy = false,
+                )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    marketProductsBusy = false,
+                    marketProductsMessage = exception.message ?: "Не удалось загрузить тарифы",
+                )
+            }
+        }.also { marketJob = it }
+    }
+
+    /** Детальный экран товара: данные уже в состоянии, сеть не нужна. */
+    fun openMarketProduct(product: MarketProduct) {
+        uiState = uiState.copy(marketProduct = product)
+    }
+
+    /** Выход с экранов каталога: состояние сбрасываем целиком. */
+    fun closeMarketScreens() {
+        if (marketJob?.isActive == true) return
+        uiState = uiState.copy(
+            marketAlbums = emptyList(),
+            marketAlbumsBusy = false,
+            marketAlbumsMessage = null,
+            marketAlbumId = null,
+            marketAlbumTitle = null,
+            marketProducts = emptyList(),
+            marketProductsBusy = false,
+            marketProductsMessage = null,
+            marketProduct = null,
+        )
     }
 
     fun closeVoluntaryBlock() {
