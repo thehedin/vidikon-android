@@ -1430,6 +1430,9 @@ fun HomeScreen(
     // пустой, поэтому эффект с теми же ключами запускал бы запрос снова и
     // снова, и каждый новый open* стирал сообщение об ошибке.
     var loadAttemptedFor by remember { mutableStateOf<HomeSubScreen?>(null) }
+    // Каталог открыт с экрана смены тарифа («подбором тарифов»): «Назад»
+    // из подборок вернёт туда же, а не на вкладку «Услуги».
+    var marketFromTariff by remember { mutableStateOf(false) }
     LaunchedEffect(
         subScreen,
         state.loading,
@@ -1502,20 +1505,33 @@ fun HomeScreen(
             state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy ||
             state.marketAlbumsBusy || state.marketProductsBusy
         if (!busy) {
-            if (subScreen == HomeSubScreen.MARKET_PRODUCT) {
-                // С карточки товара «Назад» ведёт к списку товаров подборки.
-                subScreen = HomeSubScreen.MARKET_PRODUCTS
-            } else {
-                if (subScreen == HomeSubScreen.ADD_PROFILE) vm.clearProfileMessage()
-                if (subScreen == HomeSubScreen.TARIFF_LIST || subScreen == HomeSubScreen.TARIFF_CONFIRM) {
-                    vm.closeTariffScreens()
+            when {
+                subScreen == HomeSubScreen.MARKET_PRODUCT -> {
+                    // С карточки товара «Назад» ведёт к списку товаров подборки.
+                    subScreen = HomeSubScreen.MARKET_PRODUCTS
                 }
-                if (subScreen == HomeSubScreen.MARKET_ALBUMS || subScreen == HomeSubScreen.MARKET_PRODUCTS) {
+                subScreen == HomeSubScreen.MARKET_PRODUCTS -> {
+                    // Со списка товаров — к картинкам-подборкам.
+                    subScreen = HomeSubScreen.MARKET_ALBUMS
+                }
+                subScreen == HomeSubScreen.MARKET_ALBUMS -> {
+                    // Выход из каталога: туда, откуда открыли («Услуги» или
+                    // смена тарифного плана). Состояние каталога сбрасываем,
+                    // следующий вход загрузит свежие данные из VK.
                     vm.closeMarketScreens()
+                    loadAttemptedFor = null
+                    subScreen = if (marketFromTariff) HomeSubScreen.TARIFF else null
+                    marketFromTariff = false
                 }
-                subScreen = null
-                vm.closePayment()
-                vm.closeVoluntaryBlock()
+                else -> {
+                    if (subScreen == HomeSubScreen.ADD_PROFILE) vm.clearProfileMessage()
+                    if (subScreen == HomeSubScreen.TARIFF_LIST || subScreen == HomeSubScreen.TARIFF_CONFIRM) {
+                        vm.closeTariffScreens()
+                    }
+                    subScreen = null
+                    vm.closePayment()
+                    vm.closeVoluntaryBlock()
+                }
             }
         }
     }
@@ -1810,7 +1826,10 @@ fun HomeScreen(
                             vm.openVoluntaryBlock()
                             subScreen = HomeSubScreen.VOLUNTARY
                         },
-                        onMarketAlbums = { subScreen = HomeSubScreen.MARKET_ALBUMS },
+                        onMarketAlbums = {
+                            marketFromTariff = false
+                            subScreen = HomeSubScreen.MARKET_ALBUMS
+                        },
                     )
                     HomeTab.Notifications -> NotificationsContent(
                         vkPosts = state.vkPosts,
@@ -1965,7 +1984,10 @@ fun HomeScreen(
                             vm.openTariffList()
                             subScreen = HomeSubScreen.TARIFF_LIST
                         },
-                        onOpenTariffCatalog = { subScreen = HomeSubScreen.MARKET_ALBUMS },
+                        onOpenTariffCatalog = {
+                            marketFromTariff = true
+                            subScreen = HomeSubScreen.MARKET_ALBUMS
+                        },
                     )
                     HomeSubScreen.TARIFF_LIST -> TariffListContent(
                         state = state,
