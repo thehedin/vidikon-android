@@ -184,7 +184,6 @@ private object SupportLinks {
     const val PHONE = "+74912709709"
 }
 
-private const val TARIFF_SELECTOR_URL = "https://vidikon.tv/"
 private const val DAY_MILLIS = 86_400_000L
 
 /** В WebView разрешена только форма обратной связи: остальное открываем в браузере. */
@@ -959,6 +958,7 @@ fun TariffChangeContent(
     state: UiState,
     onCheckAvailability: () -> Unit,
     onOpenTariffList: () -> Unit,
+    onOpenTariffCatalog: () -> Unit,
 ) {
     val context = LocalContext.current
     val textStyle = MaterialTheme.typography.labelLarge
@@ -985,7 +985,7 @@ fun TariffChangeContent(
                 style = textStyle,
             )
             Button(
-                onClick = { openExternalUrl(context, TARIFF_SELECTOR_URL) },
+                onClick = onOpenTariffCatalog,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Text(text = "подбором тарифов", style = textStyle)
@@ -1448,7 +1448,13 @@ fun HomeScreen(
         state.marketAlbumsBusy,
         state.marketProductsBusy,
     ) {
-        val target = subScreen ?: return@LaunchedEffect
+        val target = subScreen ?: run {
+            // Экран закрыт: при следующем открытии любого подэкрана данные
+            // загружаются заново (состояние уже очищено close*-методами —
+            // иначе второй вход показал бы пустой экран).
+            loadAttemptedFor = null
+            return@LaunchedEffect
+        }
         if (loadAttemptedFor == target) return@LaunchedEffect
         val busy = when (target) {
             HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
@@ -1965,6 +1971,7 @@ fun HomeScreen(
                             vm.openTariffList()
                             subScreen = HomeSubScreen.TARIFF_LIST
                         },
+                        onOpenTariffCatalog = { subScreen = HomeSubScreen.MARKET_ALBUMS },
                     )
                     HomeSubScreen.TARIFF_LIST -> TariffListContent(
                         state = state,
