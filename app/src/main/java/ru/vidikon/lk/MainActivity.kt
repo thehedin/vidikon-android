@@ -24,13 +24,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -1462,6 +1466,17 @@ private fun TabLabel(text: String) {
     )
 }
 
+/** Глубина подэкранов для направления анимации перехода (push/pop). */
+private fun homeSubScreenDepth(screen: HomeSubScreen?): Int = when (screen) {
+    null -> 0
+    HomeSubScreen.PAY, HomeSubScreen.HISTORY, HomeSubScreen.PASSWORD, HomeSubScreen.TARIFF,
+    HomeSubScreen.NOTIFICATION_SETTINGS, HomeSubScreen.VOLUNTARY, HomeSubScreen.ADD_PROFILE,
+    HomeSubScreen.MARKET_ALBUMS,
+    -> 1
+    HomeSubScreen.PROMISED, HomeSubScreen.TARIFF_LIST, HomeSubScreen.MARKET_PRODUCTS -> 2
+    HomeSubScreen.TARIFF_CONFIRM, HomeSubScreen.MARKET_PRODUCT -> 3
+}
+
 @Composable
 fun HomeScreen(
     padding: PaddingValues,
@@ -1774,6 +1789,19 @@ fun HomeScreen(
                     onLogout = { confirmLogout = true },
                 )
                 if (subScreen == null) {
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        if (targetState.ordinal >= initialState.ordinal) {
+                            (slideInHorizontally { it / 4 } + fadeIn()) togetherWith
+                                (slideOutHorizontally { -it / 5 } + fadeOut())
+                        } else {
+                            (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
+                                (slideOutHorizontally { it / 5 } + fadeOut())
+                        }
+                    },
+                    label = "homeTabs",
+                ) { animatedTab ->
                 val successMessage = state.successMessage
                 if (successMessage != null) {
                     Text(
@@ -1889,7 +1917,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                val title = when (tab) {
+                val title = when (animatedTab) {
                     HomeTab.Balance -> stringResource(R.string.balance_title)
                     HomeTab.Payments -> stringResource(R.string.payments_title)
                     HomeTab.Services -> stringResource(R.string.services_title)
@@ -1899,7 +1927,7 @@ fun HomeScreen(
                 }
                 Text(text = title, style = MaterialTheme.typography.headlineSmall)
 
-                when (tab) {
+                when (animatedTab) {
                     HomeTab.Balance -> if (state.savedProfiles.size >= 2) {
                         BalancePagerContent(
                             profiles = state.savedProfiles,
@@ -1980,7 +2008,23 @@ fun HomeScreen(
                         )
                     }
                 }
+                }
             } else {
+            AnimatedContent(
+                targetState = subScreen,
+                transitionSpec = {
+                    val from = homeSubScreenDepth(initialState)
+                    val to = homeSubScreenDepth(targetState)
+                    if (to >= from) {
+                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { -it / 4 } + fadeOut())
+                    } else {
+                        (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { it / 4 } + fadeOut())
+                    }
+                },
+                label = "homeSubScreen",
+            ) { screen ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2035,7 +2079,7 @@ fun HomeScreen(
                         }
                     }
                     Text(
-                        text = when (subScreen) {
+                        text = when (screen) {
                             HomeSubScreen.PAY -> "Оплата"
                             HomeSubScreen.PROMISED -> "Обещанный платеж"
                             HomeSubScreen.HISTORY -> stringResource(R.string.payment_history_title)
@@ -2055,7 +2099,7 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                when (subScreen) {
+                when (screen) {
                     HomeSubScreen.PAY -> PaymentFormContent(
                         form = state.paymentForm,
                         suggestedSum = state.paymentSuggestedSum,
@@ -2178,6 +2222,7 @@ fun HomeScreen(
                         onRetry = { vm.openVoluntaryBlock() },
                     )
                     null -> Unit
+                }
                 }
             }
             }

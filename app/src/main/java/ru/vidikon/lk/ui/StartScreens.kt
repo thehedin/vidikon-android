@@ -1,6 +1,8 @@
 package ru.vidikon.lk.ui
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -13,6 +15,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -89,6 +96,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -105,6 +113,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import kotlinx.coroutines.delay
 import ru.vidikon.lk.LoginScreen
 import ru.vidikon.lk.MarketAlbumsContent
@@ -1124,13 +1133,36 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
                     )
                 },
             )
-            Text(
-                text = "Не нашли свой адрес? Позвоните нам: +7 (4912) 709-709",
-                fontSize = 12.sp,
-                color = colorResource(R.color.start_text_gray),
-                textAlign = TextAlign.Center,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth(),
-            )
+            ) {
+                Text(
+                    text = "Не нашли свой адрес? Позвоните нам:",
+                    fontSize = 12.sp,
+                    color = colorResource(R.color.start_text_gray),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val dialContext = LocalContext.current
+                Text(
+                    text = "+7 (4912) 709-709",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorResource(R.color.vidikon_blue),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            dialContext.startActivity(
+                                Intent(Intent.ACTION_DIAL, "tel:+74912709709".toUri()),
+                            )
+                        }
+                        .padding(vertical = 4.dp),
+                )
+            }
         }
     }
     if (streetPicker) {
@@ -1320,7 +1352,21 @@ fun StartFlow(vm: VidikonViewModel, onLogin: (String, String) -> Unit) {
         }
     }
 
-    when (current) {
+    // Переходы между экранами: вперёд — слайд справа, назад — слайд слева.
+    AnimatedContent(
+        targetState = current,
+        transitionSpec = {
+            if (targetState.ordinal >= initialState.ordinal) {
+                (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally { -it / 4 } + fadeOut())
+            } else {
+                (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally { it / 4 } + fadeOut())
+            }
+        },
+        label = "startFlow",
+    ) { animatedScreen ->
+        when (animatedScreen) {
         StartScreen.WELCOME -> WelcomeScreen(
             onLogin = { screen = StartScreen.LOGIN.name },
             onBecomeClient = { screen = StartScreen.LEAD.name },
@@ -1379,5 +1425,7 @@ fun StartFlow(vm: VidikonViewModel, onLogin: (String, String) -> Unit) {
         ) {
             MarketProductContent(product = vm.uiState.marketProduct)
         }
+        }
     }
 }
+
