@@ -1803,6 +1803,7 @@ fun HomeScreen(
                     },
                     label = "homeTabs",
                 ) { animatedTab ->
+                Column(modifier = Modifier.fillMaxSize()) {
                 val successMessage = state.successMessage
                 if (successMessage != null) {
                     Text(
@@ -2010,6 +2011,7 @@ fun HomeScreen(
                     }
                 }
                 }
+                }
             } else {
             AnimatedContent(
                 targetState = subScreen,
@@ -2027,6 +2029,7 @@ fun HomeScreen(
                 },
                 label = "homeSubScreen",
             ) { screen ->
+                Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2224,6 +2227,7 @@ fun HomeScreen(
                         onRetry = { vm.openVoluntaryBlock() },
                     )
                     null -> Unit
+                }
                 }
                 }
             }
