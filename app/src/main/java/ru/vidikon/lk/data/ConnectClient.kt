@@ -1,0 +1,279 @@
+package ru.vidikon.lk.data
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/** Ошибка форм подключения: message уже по-русски и показывается в UI напрямую. */
+class ConnectException(message: String) : Exception(message)
+
+/** Результат отправки формы сайта: success и message из ответа Elementor. */
+data class FormSubmitResult(val success: Boolean, val message: String?)
+
+/**
+ * База адресов сайта «Проверки возможности подключения»: улица → дома.
+ * Отдаётся inline-скриптом `const AddressDB = {...}` со страницы тарифов.
+ */
+class AddressDb(val entries: Map<String, List<String>>) {
+
+    /**
+     * Дома выбранной улицы. В списке улиц значения идут с префиксом типа
+     * («ул Гагарина»), а в базе ключи без «ул »: остальные типы — б-р, пер,
+     * пр-кт, ш — остаются в ключе как на сайте.
+     */
+    fun houses(streetValue: String): List<String> =
+        entries[streetValue.trim().removePrefix(STREET_PREFIX)].orEmpty()
+
+    companion object {
+        const val STREET_PREFIX = "ул "
+    }
+}
+
+/**
+ * Формы подключения на сайте провайдера (vidikon.tv, Elementor Pro):
+ * «Оставить заявку» (попап кнопки «Подключить») и «Проверка возможности
+ * подключения». Отправка — POST на admin-ajax.php с токеном reCAPTCHA v3
+ * в поле g-recaptcha-response; антибот хостинга Beget на первый запрос
+ * отвечает скриптом установки cookie — повторяем запрос с cookie вручную.
+ */
+class ConnectClient(
+    private val http: OkHttpClient = OkHttpClient(),
+) {
+    companion object {
+        private const val AJAX_URL = "https://vidikon.tv/wp-admin/admin-ajax.php"
+        private const val PAGE_URL = "https://vidikon.tv/internet/"
+        private const val FORM_ACTION = "elementor_pro_forms_send_form"
+
+        private const val BROWSER_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+
+        /** Заголовок страницы /internet/ — hidden-поле referer_title. */
+        private const val PAGE_TITLE =
+            "Интернет провайдер Видикон г. Рязань. Подключить интернет и телевидение."
+
+        // Форма «Проверка возможности подключения» на странице /internet/.
+        private const val CHECK_PAGE_ID = "1745"
+        private const val CHECK_FORM_ID = "9eeafa3"
+        private const val CHECK_ACCEPT_FIELD = "form_fields[field_d238af7]"
+
+        // Попап «Оставить заявку» (id 1579), открывается кнопкой «Подключить».
+        private const val LEAD_FORM_ID = "a33b494"
+        private const val LEAD_ACCEPT_FIELD = "form_fields[field_3500ad6]"
+
+        /** Телефонная маска сайта: +7 999 999 99 99. */
+        fun formatPhone(input: String): String {
+            var digits = input.filter { it.isDigit() }
+            // 8-ка или 7 в начале считаются кодом страны.
+            if (digits.startsWith("8")) digits = "7" + digits.drop(1)
+            if (digits.isNotEmpty() && !digits.startsWith("7")) digits = "7" + digits
+            digits = digits.take(11)
+            val result = StringBuilder("+7")
+            if (digits.length > 1) result.append(' ').append(digits.drop(1).take(3))
+            if (digits.length > 4) result.append(' ').append(digits.drop(4).take(3))
+            if (digits.length > 7) result.append(' ').append(digits.drop(7).take(2))
+            if (digits.length > 9) result.append(' ').append(digits.drop(9).take(2))
+            return result.toString()
+        }
+
+        /** Полный телефон: 1 знак «+7» плюс 10 цифр. */
+        fun isPhoneComplete(phone: String): Boolean =
+            phone.filter { it.isDigit() }.length == 11
+    }
+
+    // --- Тестируемые парсеры (без сети) ---
+
+    /** Список улиц из ответа action=city: [{"id":"ул …","text":"ул …"}]. */
+    internal fun parseStreets(body: String): List<String> = runCatching {
+        val root = JsonParser.parseString(body)
+        if (!root.isJsonArray) return emptyList()
+        root.asJsonArray.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val text = (obj.get("text") as? JsonPrimitive)?.asString ?: return@mapNotNull null
+            text.takeIf { it.isNotBlank() }
+        }
+    }.getOrDefault(emptyList())
+
+    /** База адресов из HTML страницы: inline-скрипт `const AddressDB = {...}`. */
+    internal fun parseAddressDb(html: String): AddressDb? {
+        val script = Regex("const\\s+AddressDB\\s*=\\s*(\\{.*?\\})\\s*</script>", RegexOption.DOT_MATCHES_ALL)
+            .find(html)?.groupValues?.getOrNull(1) ?: return null
+        return parseAddressDbJson(script)
+    }
+
+    /** База адресов прямо из JSON (для проверки и для чтения из WebView). */
+    internal fun parseAddressDbJson(json: String): AddressDb? = runCatching {
+        val obj = JsonParser.parseString(json).asJsonObject
+        val entries = obj.entrySet().mapNotNull { (street, houses) ->
+            val list = (houses as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.asString }
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            street to list
+        }.toMap()
+        if (entries.isEmpty()) null else AddressDb(entries)
+    }.getOrNull()
+
+    /** Страница-антибот Beget вместо ответа: cookie ставит скрипт. */
+    internal fun isBegetChallenge(body: String): Boolean =
+        body.contains("beget", ignoreCase = true) && body.contains("set_cookie", ignoreCase = true)
+
+    /** Поля multipart-запроса «Проверки возможности подключения». */
+    internal fun checkFields(
+        street: String,
+        building: String,
+        flat: String,
+        name: String,
+        phone: String,
+        captchaToken: String,
+    ): List<Pair<String, String>> = listOf(
+        "action" to FORM_ACTION,
+        "post_id" to CHECK_PAGE_ID,
+        "form_id" to CHECK_FORM_ID,
+        "queried_id" to CHECK_PAGE_ID,
+        "referer_title" to PAGE_TITLE,
+        "form_fields[adress]" to street,
+        "form_fields[build]" to building,
+        "form_fields[flat]" to flat,
+        "form_fields[name]" to name,
+        "form_fields[phone_connect]" to phone,
+        CHECK_ACCEPT_FIELD to "on",
+        "g-recaptcha-response" to captchaToken,
+        "referrer" to PAGE_URL,
+    )
+
+    /** Поля multipart-запроса попапа «Оставить заявку». */
+    internal fun leadFields(
+        name: String,
+        phone: String,
+        captchaToken: String,
+    ): List<Pair<String, String>> = listOf(
+        "action" to FORM_ACTION,
+        "post_id" to CHECK_PAGE_ID,
+        "form_id" to LEAD_FORM_ID,
+        "queried_id" to CHECK_PAGE_ID,
+        "referer_title" to PAGE_TITLE,
+        "form_fields[name]" to name,
+        "form_fields[phone]" to phone,
+        LEAD_ACCEPT_FIELD to "on",
+        "g-recaptcha-response" to captchaToken,
+        "referrer" to PAGE_URL,
+    )
+
+    /** Разбор ответа Elementor: {"success":bool,"data":{"message":"…"}}. */
+    internal fun parseFormResponse(body: String): FormSubmitResult = runCatching {
+        val root = JsonParser.parseString(body)
+        if (!root.isJsonObject) return FormSubmitResult(false, null)
+        val obj = root.asJsonObject
+        val success = obj.get("success")?.let { value ->
+            runCatching { value.asBoolean }.getOrDefault(false)
+        } ?: false
+        val message = obj.getAsJsonObject("data")?.get("message")
+            ?.let { it as? JsonPrimitive }?.asString
+        FormSubmitResult(success, message)
+    }.getOrDefault(FormSubmitResult(false, null))
+
+    // --- Сеть ---
+
+    /** Улицы для «Проверки возможности подключения» (список сайта). */
+    suspend fun streets(): List<String> {
+        val first = postForm(listOf("action" to "city", "data" to ""), urlEncoded = true)
+        if (!isBegetChallenge(first)) return parseStreets(first)
+        return parseStreets(postForm(listOf("action" to "city", "data" to ""), urlEncoded = true, begetCookie = true))
+    }
+
+    /** База адресов (улица → дома) со страницы /internet/. */
+    suspend fun addressDb(): AddressDb {
+        val html = fetchPage()
+        if (isBegetChallenge(html)) {
+            return parseAddressDb(fetchPage(begetCookie = true))
+                ?: throw ConnectException("Адреса временно недоступны")
+        }
+        return parseAddressDb(html) ?: throw ConnectException("Адреса временно недоступны")
+    }
+
+    /** Заявка «Оставить заявку» (кнопка «Подключить» на сайте). */
+    suspend fun submitLead(name: String, phone: String, captchaToken: String): FormSubmitResult =
+        submitForm(leadFields(name.trim(), phone.trim(), captchaToken))
+
+    /** Заявка «Проверка возможности подключения». */
+    suspend fun submitConnectionCheck(
+        street: String,
+        building: String,
+        flat: String,
+        name: String,
+        phone: String,
+        captchaToken: String,
+    ): FormSubmitResult = submitForm(
+        checkFields(
+            street = street.trim(),
+            building = building.trim(),
+            flat = flat.trim(),
+            name = name.trim(),
+            phone = phone.trim(),
+            captchaToken = captchaToken,
+        ),
+    )
+
+    private suspend fun submitForm(fields: List<Pair<String, String>>): FormSubmitResult {
+        val first = postForm(fields, urlEncoded = false)
+        val body = if (isBegetChallenge(first)) {
+            postForm(fields, urlEncoded = false, begetCookie = true)
+        } else first
+        val result = parseFormResponse(body)
+        if (!result.success && result.message.isNullOrBlank()) {
+            // Ответ не распознался (HTML, сеть): сообщаем об этом честно.
+            return FormSubmitResult(false, "Не удалось отправить заявку. Попробуйте позже.")
+        }
+        return result
+    }
+
+    private suspend fun fetchPage(begetCookie: Boolean = false): String = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(PAGE_URL)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept-Language", "ru,en;q=0.8")
+            .apply { if (begetCookie) header("Cookie", "beget=begetok") }
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ConnectException("Сайт провайдера недоступен")
+            response.body?.string().orEmpty()
+        }
+    }
+
+    private suspend fun postForm(
+        fields: List<Pair<String, String>>,
+        urlEncoded: Boolean,
+        begetCookie: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
+        val body = if (urlEncoded) {
+            FormBody.Builder().apply {
+                fields.forEach { (name, value) -> add(name, value) }
+            }.build()
+        } else {
+            MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .apply {
+                    fields.forEach { (name, value) -> addFormDataPart(name, value) }
+                }
+                .build()
+        }
+        val request = Request.Builder()
+            .url(AJAX_URL)
+            .header("User-Agent", BROWSER_UA)
+            .header("Referer", PAGE_URL)
+            .apply { if (begetCookie) header("Cookie", "beget=begetok") }
+            .post(body)
+            .build()
+        http.newCall(request).execute().use { response ->
+            response.body?.string().orEmpty()
+        }
+    }
+}
