@@ -1357,11 +1357,11 @@ fun StartFlow(vm: VidikonViewModel, onLogin: (String, String) -> Unit) {
         targetState = current,
         transitionSpec = {
             if (targetState.ordinal >= initialState.ordinal) {
-                (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
-                    (slideOutHorizontally { -it / 4 } + fadeOut())
+                (slideInHorizontally { it } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally { -it } + fadeOut(tween(160)))
             } else {
-                (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
-                    (slideOutHorizontally { it / 4 } + fadeOut())
+                (slideInHorizontally { -it } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally { it } + fadeOut(tween(160)))
             }
         },
         label = "startFlow",
