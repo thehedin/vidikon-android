@@ -24,6 +24,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -38,6 +39,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -133,7 +135,10 @@ import ru.vidikon.lk.ui.GreetingScreen
 import ru.vidikon.lk.ui.LogoLoader
 import ru.vidikon.lk.ui.StartField
 import ru.vidikon.lk.ui.StartFlow
+import ru.vidikon.lk.ui.VidikonColorScheme
 import ru.vidikon.lk.ui.greetingName
+import ru.vidikon.lk.ui.pressScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
@@ -312,7 +317,7 @@ class MainActivity : FragmentActivity() {
             requestedProfileId.value = savedInstanceState.getString(KEY_REQUESTED_PROFILE)
         }
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = VidikonColorScheme) {
                 VidikonApp(
                     initialTab = requestedTab.value,
                     tabRequestVersion = requestedTabVersion.intValue,
@@ -566,10 +571,21 @@ fun VidikonApp(
                     },
                 )
                 state.token != null -> if (showGreeting && state.pendingToken == null) {
-                    GreetingScreen(
-                        name = greetingName(vm.uiState.activeProfile?.fio),
-                        onFinished = { showGreeting = false },
-                    )
+                    // Под приветствием остаётся экран логина: круг-приветствие
+                    // раскрывается из места кнопки «Войти» прямо поверх него,
+                    // как в референсе.
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LoginScreen(
+                            padding = PaddingValues(0.dp),
+                            vm = vm,
+                            initialLogin = vm.uiState.sessionLogin.orEmpty(),
+                            onLogin = { _, _ -> },
+                        )
+                        GreetingScreen(
+                            name = greetingName(vm.uiState.activeProfile?.fio),
+                            onFinished = { showGreeting = false },
+                        )
+                    }
                 } else {
                     HomeScreen(
                         padding = padding,
@@ -725,23 +741,39 @@ fun LoginScreen(
                 )
                 // Пока не завершён прерванный выход, вход закрыт: новый профиль
                 // был бы стёрт при следующем старте, когда очистка доведётся
-                // до конца.
+                // до конца. По референсу кнопка на время загрузки сжимается
+                // в круг с фигурами логотипа.
+                val busy = vm.uiState.loading
+                val configuration = LocalConfiguration.current
+                val fullButtonWidth = (configuration.screenWidthDp - 72).dp
+                val buttonWidth by animateDpAsState(
+                    targetValue = if (busy) 52.dp else fullButtonWidth,
+                    animationSpec = tween(250),
+                    label = "loginButtonWidth",
+                )
+                val loginInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = { onLogin(login, password) },
-                    enabled = !vm.uiState.loading && !vm.uiState.wipePending &&
+                    enabled = !busy && !vm.uiState.wipePending &&
                         login.isNotBlank() && password.isNotBlank(),
+                    interactionSource = loginInteraction,
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colorResource(R.color.vidikon_blue),
                         contentColor = Color.White,
-                        disabledContainerColor = colorResource(R.color.vidikon_button_disabled),
+                        disabledContainerColor = if (busy) {
+                            colorResource(R.color.vidikon_blue)
+                        } else {
+                            colorResource(R.color.vidikon_button_disabled)
+                        },
                         disabledContentColor = Color.White,
                     ),
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .pressScale(loginInteraction)
+                        .width(buttonWidth)
                         .height(52.dp),
                 ) {
-                    if (vm.uiState.loading) {
+                    if (busy) {
                         LogoLoader(size = 30.dp)
                     } else {
                         Text(
