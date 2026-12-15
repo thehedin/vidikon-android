@@ -1093,9 +1093,9 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
                 enabled = state.checkStreets.isNotEmpty(),
                 onClick = { streetPicker = true },
             )
-            // Здание — зависимый список из базы адресов сайта.
+            // Дом — зависимый список из базы адресов сайта.
             PickerField(
-                label = "Здание",
+                label = "Дом",
                 value = building,
                 enabled = street.isNotBlank() && state.checkAddressDb != null,
                 onClick = { buildingPicker = true },
@@ -1294,7 +1294,7 @@ private fun BuildingPickerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Выберите здание",
+                text = "Выберите дом",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colorResource(R.color.start_text_dark),
@@ -1390,8 +1390,8 @@ fun StartFlow(vm: VidikonViewModel, onLogin: (String, String) -> Unit) {
             vm = vm,
             onBack = { screen = StartScreen.WELCOME.name },
         )
-        StartScreen.MARKET_ALBUMS -> SubScaffold(
-            title = "Другие доступные тарифы",
+            StartScreen.MARKET_ALBUMS -> SubScaffold(
+            title = "Тарифы Видикон",
             onBack = {
                 vm.closeMarketScreens()
                 screen = StartScreen.WELCOME.name

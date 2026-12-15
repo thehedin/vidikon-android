@@ -11,9 +11,9 @@
     <string name="welcome_login_button">Войти</string>
     <string name="action_become_client">Стать клиентом</string>
     <string name="action_become_client_hint">Оставить заявку на подключение</string>
-    <string name="action_tariffs">Узнать тарифы Видикон</string>
+    <string name="action_tariffs">Тарифы Видикон</string>
     <string name="action_tariffs_hint">Интернет и ТВ для вашего дома</string>
-    <string name="action_connection_check">Проверка возможности подключения</string>
+    <string name="action_connection_check">Проверка\nвозможности подключения</string>
     <string name="action_connection_check_hint">Введите свой адрес, и мы проверим, можно ли к вам подключить услуги Видикон</string>
 
     <!-- Экран логина (новый дизайн). -->
