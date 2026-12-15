@@ -1791,13 +1791,14 @@ fun HomeScreen(
                 if (subScreen == null) {
                 AnimatedContent(
                     targetState = tab,
+                    modifier = Modifier.weight(1f),
                     transitionSpec = {
                         if (targetState.ordinal >= initialState.ordinal) {
-                            (slideInHorizontally { it / 4 } + fadeIn()) togetherWith
-                                (slideOutHorizontally { -it / 5 } + fadeOut())
+                            (slideInHorizontally { it } + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally { -it } + fadeOut(tween(160)))
                         } else {
-                            (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
-                                (slideOutHorizontally { it / 5 } + fadeOut())
+                            (slideInHorizontally { -it } + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally { it } + fadeOut(tween(160)))
                         }
                     },
                     label = "homeTabs",
@@ -1999,7 +2000,7 @@ fun HomeScreen(
                         onWebViewCreated = { webViewRef.value = it },
                         onCanGoBackChanged = { canGoBack.value = it },
                     )
-                    HomeTab.Security -> Box(modifier = Modifier.weight(1f)) {
+                    HomeTab.Security -> Box(modifier = Modifier.fillMaxSize()) {
                         SecurityContent(
                             store = securityStore,
                             settings = securitySettings,
@@ -2012,15 +2013,16 @@ fun HomeScreen(
             } else {
             AnimatedContent(
                 targetState = subScreen,
+                modifier = Modifier.weight(1f),
                 transitionSpec = {
                     val from = homeSubScreenDepth(initialState)
                     val to = homeSubScreenDepth(targetState)
                     if (to >= from) {
-                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { -it / 4 } + fadeOut())
+                        (slideInHorizontally { it } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally { -it } + fadeOut(tween(160)))
                     } else {
-                        (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { it / 4 } + fadeOut())
+                        (slideInHorizontally { -it } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally { it } + fadeOut(tween(160)))
                     }
                 },
                 label = "homeSubScreen",
