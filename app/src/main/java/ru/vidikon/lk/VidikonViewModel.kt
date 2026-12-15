@@ -41,6 +41,10 @@ import ru.vidikon.lk.data.TariffChangeInfo
 import ru.vidikon.lk.data.TariffOption
 import ru.vidikon.lk.data.MarketAlbum
 import ru.vidikon.lk.data.MarketProduct
+import ru.vidikon.lk.data.AddressDb
+import ru.vidikon.lk.data.CaptchaTokenProvider
+import ru.vidikon.lk.data.ConnectClient
+import ru.vidikon.lk.data.FormSubmitResult
 import ru.vidikon.lk.data.SecurityStore
 import ru.vidikon.lk.data.ServiceAccount
 import ru.vidikon.lk.data.SessionExpiredException
@@ -152,6 +156,21 @@ data class UiState(
     val marketProductsMessage: String? = null,
     /** Открытая карточка товара (детальный экран). */
     val marketProduct: MarketProduct? = null,
+    // --- Подключение: заявка «Стать клиентом» и «Проверка возможности подключения». ---
+    val leadBusy: Boolean = false,
+    /** Заявка отправлена — экран успеха. */
+    val leadDone: Boolean = false,
+    val leadMessage: String? = null,
+    /** Улицы для проверки (action=city сайта). */
+    val checkStreets: List<String> = emptyList(),
+    val checkStreetsBusy: Boolean = false,
+    val checkStreetsMessage: String? = null,
+    /** База адресов (улица → дома) со страницы сайта. */
+    val checkAddressDb: AddressDb? = null,
+    val checkBusy: Boolean = false,
+    /** Проверка отправлена — экран успеха. */
+    val checkDone: Boolean = false,
+    val checkMessage: String? = null,
     /** Сохранённые абоненты. Пароли здесь только для внутреннего использования. */
     val savedProfiles: List<Profile> = emptyList(),
     val activeProfileId: String? = null,
@@ -187,6 +206,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private var tariffJob: Job? = null
     /** Активная загрузка каталога VK-маркета (подборки или товары). */
     private var marketJob: Job? = null
+    /** Активная операция подключения (заявка / проверка адреса). */
+    private var connectJob: Job? = null
+    private val connectClient = ConnectClient()
+    private val captchaTokens by lazy { CaptchaTokenProvider(application) }
 
     /** Номер последней загрузки: ответ старого периода не должен затирать новый. */
     private var loadGeneration = 0
@@ -990,6 +1013,137 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             marketProductsBusy = false,
             marketProductsMessage = null,
             marketProduct = null,
+        )
+    }
+
+    // --- Подключение: заявка «Стать клиентом» и «Проверка возможности подключения». ---
+
+    /** Вход на экран заявки: сбрасываем прошлое состояние формы. */
+    fun openLeadForm() {
+        uiState = uiState.copy(
+            leadBusy = false,
+            leadDone = false,
+            leadMessage = null,
+        )
+    }
+
+    /** Вход на экран проверки: адреса всегда тянутся с сайта заново. */
+    fun openConnectionCheck() {
+        uiState = uiState.copy(
+            checkStreets = emptyList(),
+            checkStreetsBusy = false,
+            checkStreetsMessage = null,
+            checkAddressDb = null,
+            checkBusy = false,
+            checkDone = false,
+            checkMessage = null,
+        )
+        loadConnectionCheckData()
+    }
+
+    fun retryConnectionCheckData() = loadConnectionCheckData()
+
+    private fun loadConnectionCheckData() {
+        if (uiState.checkStreetsBusy) return
+        uiState = uiState.copy(checkStreetsBusy = true, checkStreetsMessage = null)
+        connectJob?.cancel()
+        connectJob = sessionScope.launch {
+            try {
+                val streets = connectClient.streets()
+                val db = connectClient.addressDb()
+                uiState = uiState.copy(
+                    checkStreets = streets,
+                    checkAddressDb = db,
+                    checkStreetsBusy = false,
+                    checkStreetsMessage = null,
+                )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    checkStreetsBusy = false,
+                    checkStreetsMessage = exception.message
+                        ?: "Не удалось загрузить адреса. Проверьте интернет и попробуйте ещё раз.",
+                )
+            }
+        }
+    }
+
+    /** Отправка заявки «Оставить заявку» (Имя + Телефон). */
+    fun submitLead(name: String, phone: String) {
+        if (uiState.leadBusy) return
+        uiState = uiState.copy(leadBusy = true, leadMessage = null)
+        connectJob?.cancel()
+        connectJob = sessionScope.launch {
+            submitConnect(
+                onSuccess = { uiState = uiState.copy(leadBusy = false, leadDone = true, leadMessage = null) },
+                onError = { text -> uiState = uiState.copy(leadBusy = false, leadMessage = text) },
+            ) { token ->
+                connectClient.submitLead(name = name, phone = phone, captchaToken = token)
+            }
+        }
+    }
+
+    /** Отправка «Проверки возможности подключения». */
+    fun submitConnectionCheck(street: String, building: String, flat: String, name: String, phone: String) {
+        if (uiState.checkBusy) return
+        uiState = uiState.copy(checkBusy = true, checkMessage = null)
+        connectJob?.cancel()
+        connectJob = sessionScope.launch {
+            submitConnect(
+                onSuccess = { uiState = uiState.copy(checkBusy = false, checkDone = true, checkMessage = null) },
+                onError = { text -> uiState = uiState.copy(checkBusy = false, checkMessage = text) },
+            ) { token ->
+                connectClient.submitConnectionCheck(
+                    street = street,
+                    building = building,
+                    flat = flat,
+                    name = name,
+                    phone = phone,
+                    captchaToken = token,
+                )
+            }
+        }
+    }
+
+    private suspend fun submitConnect(
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+        send: suspend (String) -> FormSubmitResult,
+    ) {
+        try {
+            val token = captchaTokens.token()
+            if (token == null) {
+                onError("Не удалось пройти проверку защиты. Попробуйте ещё раз.")
+                return
+            }
+            val result = send(token)
+            if (result.success) {
+                onSuccess()
+            } else {
+                onError(result.message ?: "Не удалось отправить заявку. Попробуйте позже.")
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            onError(exception.message ?: "Не удалось отправить заявку. Проверьте интернет и попробуйте ещё раз.")
+        }
+    }
+
+    /** Выход с экранов подключения: состояние формы и загрузка сбрасываются. */
+    fun closeConnectScreens() {
+        connectJob?.cancel()
+        uiState = uiState.copy(
+            leadBusy = false,
+            leadDone = false,
+            leadMessage = null,
+            checkStreets = emptyList(),
+            checkStreetsBusy = false,
+            checkStreetsMessage = null,
+            checkAddressDb = null,
+            checkBusy = false,
+            checkDone = false,
+            checkMessage = null,
         )
     }
 

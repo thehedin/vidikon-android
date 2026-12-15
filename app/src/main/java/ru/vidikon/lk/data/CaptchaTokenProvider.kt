@@ -1,0 +1,159 @@
+package ru.vidikon.lk.data
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/**
+ * Минтер токенов reCAPTCHA v3 для форм подключения на сайте провайдера.
+ *
+ * Сервер сайта проверяет токен (проверено: пустой токен форма отвергает),
+ * а получить его в нативном коде нельзя — только в браузерном окружении.
+ * Поэтому используется скрытый WebView: он раз открывает страницу сайта,
+ * где Elementor уже загрузил grecaptcha и отрисовал виджет, и выполняет
+ * grecaptcha.execute. Токен одноразовый и живёт около двух минут, поэтому
+ * выпускается непосредственно перед отправкой каждой формы.
+ */
+class CaptchaTokenProvider(context: Context) {
+
+    companion object {
+        private const val PAGE_URL = "https://vidikon.tv/internet/"
+        private const val MINT_TIMEOUT_MS = 45_000L
+        private const val POLL_INTERVAL_MS = 350L
+        private const val READY_TIMEOUT_MS = 40_000L
+
+        /** Одну страницу создаём и грузим на весь процесс: она переиспользуется. */
+        @Volatile
+        private var webView: WebView? = null
+
+        @Volatile
+        private var pageReady = false
+
+        private val mutex = Mutex()
+    }
+
+    private val appContext = context.applicationContext
+
+    /** Токен (action «Form»); null — страница или капча недоступны. */
+    suspend fun token(): String? = mutex.withLock {
+        withContext(Dispatchers.Main) {
+            withTimeoutOrNull(MINT_TIMEOUT_MS) {
+                val view = ensureWebView()
+                if (!ensurePageReady(view)) return@withTimeoutOrNull null
+                mintToken(view)
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureWebView(): WebView {
+        webView?.let { return it }
+        val view = WebView(appContext)
+        view.settings.javaScriptEnabled = true
+        view.settings.domStorageEnabled = true
+        // WebView не в иерархии видов: размеры нужны, чтобы документ отрисился.
+        view.layout(0, 0, 1080, 2400)
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        webView = view
+        return view
+    }
+
+    /** true — grecaptcha готов и виджет отрисован (при необходимости страница грузится). */
+    private suspend fun ensurePageReady(view: WebView): Boolean {
+        if (pageReady && isRecaptchaReady(view)) return true
+        pageReady = false
+        loadPage(view)
+        val ready = waitForRecaptcha(view)
+        if (ready) pageReady = true
+        return ready
+    }
+
+    private suspend fun loadPage(view: WebView) {
+        suspendCancellableCoroutine { continuation ->
+            view.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+            }
+            view.loadUrl(PAGE_URL)
+        }
+    }
+
+    private suspend fun waitForRecaptcha(view: WebView): Boolean {
+        val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (isRecaptchaReady(view)) return true
+            delay(POLL_INTERVAL_MS)
+        }
+        return false
+    }
+
+    private suspend fun isRecaptchaReady(view: WebView): Boolean {
+        val answer = evaluate(
+            view,
+            "typeof grecaptcha !== 'undefined' && window.___grecaptcha_cfg !== undefined " +
+                "&& Object.keys(window.___grecaptcha_cfg.clients).length > 0",
+        ) ?: return false
+        return answer.contains("true")
+    }
+
+    private suspend fun mintToken(view: WebView): String? {
+        val script = """
+            (function(){
+              return new Promise(function(resolve){
+                try {
+                  var ids = Object.keys(window.___grecaptcha_cfg.clients || {});
+                  if (!ids.length) { resolve(JSON.stringify({ok:false,error:'no-widget'})); return; }
+                  grecaptcha.execute(Number(ids[0])).then(
+                    function(token){ resolve(JSON.stringify({ok:true,token:token})); },
+                    function(error){ resolve(JSON.stringify({ok:false,error:String(error)})); }
+                  );
+                } catch (error) {
+                  resolve(JSON.stringify({ok:false,error:String(error)}));
+                }
+              });
+            })()
+        """.trimIndent()
+        val raw = evaluate(view, script) ?: return null
+        return parseCaptchaMintResult(raw)
+    }
+
+    private suspend fun evaluate(view: WebView, script: String): String? =
+        suspendCancellableCoroutine { continuation ->
+            try {
+                view.evaluateJavascript(script) { result ->
+                    if (continuation.isActive) continuation.resume(result)
+                }
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resume(null)
+            }
+        }
+}
+
+/** Ответ evaluateJavascript — JSON-литерал со строкой JSON внутри. */
+internal fun parseCaptchaMintResult(raw: String): String? = runCatching {
+    val element = JsonParser.parseString(raw)
+    val payload = when {
+        element.isJsonPrimitive && element.asJsonPrimitive.isString -> element.asString
+        else -> raw
+    }
+    val root = JsonParser.parseString(payload)
+    if (!root.isJsonObject) return null
+    val obj = root.asJsonObject
+    val ok = obj.get("ok")?.asBoolean ?: false
+    if (!ok) return null
+    (obj.get("token") as? JsonPrimitive)?.asString
+}.getOrNull()

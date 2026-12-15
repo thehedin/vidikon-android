@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -80,6 +81,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -97,6 +99,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -117,12 +120,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.colorResource
+import ru.vidikon.lk.ui.GreetingScreen
+import ru.vidikon.lk.ui.LogoLoader
+import ru.vidikon.lk.ui.StartField
+import ru.vidikon.lk.ui.StartFlow
+import ru.vidikon.lk.ui.greetingName
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
@@ -131,6 +142,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -466,6 +478,24 @@ fun VidikonApp(
         }
     }
 
+    // Приветствие после входа показывается при каждом переходе
+    // «нет сессии → сессия» в этой сессии процесса, включая автовход.
+    var showGreeting by remember { mutableStateOf(false) }
+    var greetingSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.token) {
+        val token = state.token
+        when {
+            token == null -> {
+                greetingSeen = false
+                showGreeting = false
+            }
+            !greetingSeen -> {
+                greetingSeen = true
+                showGreeting = true
+            }
+        }
+    }
+
     // Системное разрешение спрашиваем только по действию пользователя на экране
     // уведомлений, а не на холодном старте: иначе отказ менял бы настройки
     // приложения без явного запроса.
@@ -535,29 +565,34 @@ fun VidikonApp(
                         )
                     },
                 )
-                state.token != null -> HomeScreen(
-                    padding = padding,
+                state.token != null -> if (showGreeting && state.pendingToken == null) {
+                    GreetingScreen(
+                        name = greetingName(vm.uiState.activeProfile?.fio),
+                        onFinished = { showGreeting = false },
+                    )
+                } else {
+                    HomeScreen(
+                        padding = padding,
+                        vm = vm,
+                        initialTab = initialTab,
+                        tabRequestVersion = tabRequestVersion,
+                        onTabRequestConsumed = onTabRequestConsumed,
+                        notificationPreferences = notificationPreferences,
+                        onNotificationPreferencesChange = { updated ->
+                            notificationPreferences = updated
+                            notificationStore.savePreferences(updated)
+                        },
+                        // Пароль сохраняет модель профиля; здесь нужно только
+                        // закрыть экран после успешной смены.
+                        onPasswordChanged = { },
+                        securityStore = securityStore,
+                        securitySettings = securitySettings,
+                        onSecurityChanged = refreshSecurity,
+                        onWipeAll = wipeAllData,
+                    )
+                }
+                else -> StartFlow(
                     vm = vm,
-                    initialTab = initialTab,
-                    tabRequestVersion = tabRequestVersion,
-                    onTabRequestConsumed = onTabRequestConsumed,
-                    notificationPreferences = notificationPreferences,
-                    onNotificationPreferencesChange = { updated ->
-                        notificationPreferences = updated
-                        notificationStore.savePreferences(updated)
-                    },
-                    // Пароль сохраняет модель профиля; здесь нужно только
-                    // закрыть экран после успешной смены.
-                    onPasswordChanged = { },
-                    securityStore = securityStore,
-                    securitySettings = securitySettings,
-                    onSecurityChanged = refreshSecurity,
-                    onWipeAll = wipeAllData,
-                )
-                else -> LoginScreen(
-                    padding = padding,
-                    vm = vm,
-                    initialLogin = vm.uiState.activeProfile?.login.orEmpty(),
                     onLogin = { login, password ->
                         vm.login(login, password)
                     },
@@ -608,6 +643,7 @@ fun LoginScreen(
     var login by remember { mutableStateOf(initialLogin) }
     var password by remember { mutableStateOf("") }
     val savedProfiles = vm.uiState.savedProfiles
+    val context = LocalContext.current
 
     // Профили читаются в фоне после первого кадра: подставляем логин,
     // когда он появился, но не затираем уже введённый пользователем текст.
@@ -619,114 +655,175 @@ fun LoginScreen(
         modifier = Modifier
             .padding(padding)
             .fillMaxSize()
-            .statusBarsPadding()
+            .background(colorResource(R.color.start_background))
             .imePadding()
             // При открытой клавиатуре и крупном шрифте форма должна
             // прокручиваться, иначе кнопка «Войти» уходит за экран.
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .verticalScroll(rememberScrollState()),
     ) {
-        // Логотип и вся форма идут единым блоком. Если есть сохранённые
-        // абоненты, логотип убираем: важнее список.
-        if (savedProfiles.isEmpty()) {
-            Spacer(modifier = Modifier.height(24.dp))
-            Image(
-                painter = painterResource(R.drawable.login_logo),
-                contentDescription = "Видикон",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.CenterHorizontally),
-                contentScale = ContentScale.FillWidth,
-            )
-            // Небольшой зазор, чтобы логотип не наезжал на заголовок.
-            Spacer(modifier = Modifier.height(12.dp))
-        } else {
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-        Text(
-            text = stringResource(R.string.login_title),
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        OutlinedTextField(
-            value = login,
-            onValueChange = { login = it },
-            label = { Text(stringResource(R.string.login_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text(stringResource(R.string.password_hint)) },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = { onLogin(login, password) },
-            // Пока не завершён прерванный выход, вход закрыт: новый профиль
-            // был бы стёрт при следующем старте, когда очистка доведётся до конца.
-            enabled = !vm.uiState.loading && !vm.uiState.wipePending &&
-                login.isNotBlank() && password.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+        // Синий брендированный хедер: логотип и заголовок «Вход».
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            colorResource(R.color.vidikon_blue_dark),
+                            colorResource(R.color.vidikon_blue),
+                            colorResource(R.color.vidikon_blue_light),
+                        ),
+                    ),
+                )
+                .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(stringResource(R.string.login_button))
-        }
-        val successMessage = vm.uiState.successMessage
-        if (successMessage != null) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 26.dp, bottom = 42.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                Image(
+                    painter = painterResource(R.drawable.start_logo),
+                    contentDescription = "Видикон",
+                    modifier = Modifier.width(160.dp),
+                    contentScale = ContentScale.FillWidth,
+                )
                 Text(
-                    text = successMessage,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(12.dp),
+                    text = stringResource(R.string.login_screen_title),
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
-        val message = vm.uiState.message
-        if (message != null) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                ),
-                modifier = Modifier.fillMaxWidth(),
+        // Карточка формы наплывает на скруглённый низ хедера.
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color.White,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .offset(y = (-20).dp)
+                .fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = message,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(12.dp),
+                StartField(
+                    label = stringResource(R.string.login_hint),
+                    value = login,
+                    onValueChange = { login = it },
                 )
-            }
-        }
-        if (savedProfiles.isNotEmpty()) {
-            // Профили остаются после неудачного автовхода: сеть могла
-            // пропасть, а пароли и снимки сохранены. Тап подставляет данные
-            // в форму — пользователь сам решает, когда нажать «Войти».
-            Text(
-                text = "Сохранённые абоненты",
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Card(modifier = Modifier.fillMaxWidth()) {
-                LazyColumn(modifier = Modifier.heightIn(max = 168.dp)) {
-                    items(savedProfiles, key = { it.id }) { profile ->
-                        SavedProfileRow(
-                            profile = profile,
-                            active = profile.id == vm.uiState.activeProfileId,
-                            onClick = {
-                                login = profile.login
-                                password = profile.password
-                            },
+                StartField(
+                    label = stringResource(R.string.password_hint),
+                    value = password,
+                    onValueChange = { password = it },
+                    isPassword = true,
+                )
+                // Пока не завершён прерванный выход, вход закрыт: новый профиль
+                // был бы стёрт при следующем старте, когда очистка доведётся
+                // до конца.
+                Button(
+                    onClick = { onLogin(login, password) },
+                    enabled = !vm.uiState.loading && !vm.uiState.wipePending &&
+                        login.isNotBlank() && password.isNotBlank(),
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colorResource(R.color.vidikon_blue),
+                        contentColor = Color.White,
+                        disabledContainerColor = colorResource(R.color.vidikon_button_disabled),
+                        disabledContentColor = Color.White,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                ) {
+                    if (vm.uiState.loading) {
+                        LogoLoader(size = 30.dp)
+                    } else {
+                        Text(
+                            text = stringResource(R.string.login_button),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
+                val forgotPhone = stringResource(R.string.forgot_password_phone)
+                TextButton(
+                    onClick = { openDialer(context, forgotPhone) },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text(
+                        text = stringResource(R.string.forgot_password),
+                        color = colorResource(R.color.vidikon_blue),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
         }
-        Spacer(modifier = Modifier.height(24.dp))
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val successMessage = vm.uiState.successMessage
+            if (successMessage != null) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = successMessage,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            val message = vm.uiState.message
+            if (message != null) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            if (savedProfiles.isNotEmpty()) {
+                // Профили остаются после неудачного автовхода: сеть могла
+                // пропасть, а пароли и снимки сохранены. Тап подставляет данные
+                // в форму — пользователь сам решает, когда нажать «Войти».
+                Text(
+                    text = stringResource(R.string.saved_profiles_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 168.dp)) {
+                        items(savedProfiles, key = { it.id }) { profile ->
+                            SavedProfileRow(
+                                profile = profile,
+                                active = profile.id == vm.uiState.activeProfileId,
+                                onClick = {
+                                    login = profile.login
+                                    password = profile.password
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+        }
     }
 }
 
