@@ -6,15 +6,20 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,17 +74,22 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius as GraphicsCornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -88,7 +99,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -110,6 +124,30 @@ internal fun greetingName(fio: String?): String? {
     return when {
         tokens.size >= 2 -> tokens[1]
         else -> tokens.firstOrNull()
+    }
+}
+
+/**
+ * iOS-стиль нажатия: элемент пружинно сжимается, пока палец на нём.
+ * interactionSource нужно передать и в clickable, и сюда.
+ */
+@Composable
+fun Modifier.pressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.95f,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "pressScale",
+    )
+    return Modifier.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
     }
 }
 
@@ -170,14 +208,17 @@ fun WelcomeScreen(
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
                 )
+                val heroInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = onLogin,
+                    interactionSource = heroInteraction,
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
                         contentColor = colorResource(R.color.vidikon_blue),
                     ),
                     modifier = Modifier
+                        .pressScale(heroInteraction)
                         .width(190.dp)
                         .height(50.dp),
                 ) {
@@ -218,13 +259,15 @@ fun WelcomeScreen(
 
 @Composable
 private fun StartActionCard(iconRes: Int, title: String, hint: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color.White,
         shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .pressScale(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -398,18 +441,37 @@ private fun DayPart.greetingLine(): String = when (this) {
 }
 
 /**
- * Экран-приветствие сразу после входа: кнопка «Войти» «раскрывается»
- * круглым reveal в сцену по времени суток, имя появляется по буквам,
+ * Экран-приветствие сразу после входа: круг, растущий из точки кнопки
+ * «Войти», открывает сцену по времени суток, имя появляется по буквам,
  * затем экран уходит вверх в кабинет. Тапом пропускается.
  */
 @Composable
-fun GreetingScreen(name: String?, onFinished: () -> Unit) {
+fun GreetingScreen(
+    name: String?,
+    onFinished: () -> Unit,
+    originFraction: Offset = Offset(0.5f, 0.44f),
+) {
     val dayPart = remember { dayPartNow() }
     val configuration = LocalConfiguration.current
-    val maxSide = hypot(
-        configuration.screenWidthDp.toFloat(),
-        configuration.screenHeightDp.toFloat(),
-    ) + 8f
+    val density = LocalDensity.current
+    val screenW = configuration.screenWidthDp.toFloat()
+    val screenH = configuration.screenHeightDp.toFloat()
+    // Точка, из которой раскрывается круг: центр кнопки «Войти» на экране
+    // логина (доля ширины/высоты экрана), в пикселях.
+    val originPx = with(density) {
+        Offset(
+            (originFraction.x * screenW).dp.toPx(),
+            (originFraction.y * screenH).dp.toPx(),
+        )
+    }
+    // До дальнего угла — чтобы круг гарантированно накрыл весь экран.
+    val farthestDp = maxOf(
+        hypot(originFraction.x * screenW, originFraction.y * screenH),
+        hypot(screenW - originFraction.x * screenW, originFraction.y * screenH),
+        hypot(originFraction.x * screenW, screenH - originFraction.y * screenH),
+        hypot(screenW - originFraction.x * screenW, screenH - originFraction.y * screenH),
+    )
+    val maxRadiusPx = with(density) { farthestDp.dp.toPx() }
 
     val reveal = remember { Animatable(0f) }
     val lineAlpha = remember { Animatable(0f) }
@@ -424,8 +486,10 @@ fun GreetingScreen(name: String?, onFinished: () -> Unit) {
         lineAlpha.animateTo(1f, tween(500, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)))
         val count = name?.length ?: 0
         if (count > 0) {
+            // Цель — на 2 больше длины: буквы доезжают до полного значения,
+            // иначе последние буквы остаются в полупрозрачном «съехавшем» виде.
             letters.animateTo(
-                count.toFloat(),
+                (count + 2).toFloat(),
                 tween((count * 70 + 480).coerceAtLeast(480), easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)),
             )
         }
@@ -434,73 +498,92 @@ fun GreetingScreen(name: String?, onFinished: () -> Unit) {
         onFinished()
     }
 
+    // Сцена занимает весь экран; круговая маска растёт из точки «Войти».
+    // Чтение reveal.value внутри graphicsLayer — на каждый кадр отрисовки.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 alpha = 1f - exit.value
                 translationY = -140f * exit.value
+                shape = CircleRevealShape(originPx, reveal.value * maxRadiusPx)
+                clip = true
             }
-            .background(colorResource(R.color.vidikon_blue))
             .pointerInput(Unit) { detectTapGestures { onFinished() } },
     ) {
-        Box(
+        GreetingScene(dayPart = dayPart, modifier = Modifier.fillMaxSize())
+        // Логотип — у верхнего края сцены, как в референсе.
+        Image(
+            painter = painterResource(R.drawable.start_logo),
+            contentDescription = "Видикон",
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 48.dp)
+                .width(150.dp)
+                .alpha(logoAlpha.value),
+            contentScale = ContentScale.FillWidth,
+        )
+        Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .size((reveal.value * maxSide).dp)
-                .clip(CircleShape),
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            GreetingScene(dayPart = dayPart, modifier = Modifier.fillMaxSize())
-            Column(
+            Text(
+                text = dayPart.greetingLine(),
+                color = Color.White,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                style = TextStyle(
+                    shadow = Shadow(Color.Black.copy(alpha = 0.25f), Offset(0f, 4f), 14f),
+                ),
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.start_logo),
-                    contentDescription = "Видикон",
-                    modifier = Modifier
-                        .width(140.dp)
-                        .alpha(logoAlpha.value),
-                    contentScale = ContentScale.FillWidth,
-                )
-                Text(
-                    text = dayPart.greetingLine(),
-                    color = Color.White,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    style = TextStyle(
-                        shadow = Shadow(Color.Black.copy(alpha = 0.25f), Offset(0f, 4f), 14f),
-                    ),
-                    modifier = Modifier
-                        .alpha(lineAlpha.value)
-                        .graphicsLayer { translationY = (1f - lineAlpha.value) * 36f },
-                )
-                if (!name.isNullOrBlank()) {
-                    Row {
-                        name.forEachIndexed { index, letter ->
-                            val progress = ((letters.value - index) / 2f).coerceIn(0f, 1f)
-                            Text(
-                                text = letter.toString(),
-                                color = Color.White,
-                                fontSize = 48.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                style = TextStyle(
-                                    shadow = Shadow(Color.Black.copy(alpha = 0.25f), Offset(0f, 5f), 16f),
-                                ),
-                                modifier = Modifier
-                                    .alpha(progress)
-                                    .graphicsLayer { translationY = (1f - progress) * 44f },
-                            )
-                        }
+                    .alpha(lineAlpha.value)
+                    .graphicsLayer { translationY = (1f - lineAlpha.value) * 36f },
+            )
+            if (!name.isNullOrBlank()) {
+                // Имя из договора показываем с «!», как в референсе.
+                val displayName = "$name!"
+                Row {
+                    displayName.forEachIndexed { index, letter ->
+                        val progress = ((letters.value - index) / 2f).coerceIn(0f, 1f)
+                        Text(
+                            text = letter.toString(),
+                            color = Color.White,
+                            fontSize = 48.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            style = TextStyle(
+                                shadow = Shadow(Color.Black.copy(alpha = 0.25f), Offset(0f, 5f), 16f),
+                            ),
+                            modifier = Modifier
+                                .alpha(progress)
+                                .graphicsLayer { translationY = (1f - progress) * 44f },
+                        )
                     }
                 }
             }
         }
     }
+}
+
+/** Круглая маска reveal: овал с центром в точке нажатия и растущим радиусом. */
+private class CircleRevealShape(
+    private val origin: Offset,
+    private val radius: Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline = Outline.Generic(
+        Path().apply {
+            if (radius > 0f) {
+                addOval(Rect(center = origin, radius = radius))
+            }
+        },
+    )
 }
 
 private data class Star(val x: Float, val y: Float, val radius: Float, val phase: Float)
@@ -536,7 +619,7 @@ private fun GreetingScene(dayPart: DayPart, modifier: Modifier = Modifier) {
                         Color(0xFF00A0E0),
                         Color(0xFF4DB8E6),
                         Color(0xFFB9CFE0),
-                        Color(0xFFFFD3AE),
+                        Color(0xFFF0E6DE),
                     ),
                 )
                 DayPart.DAY -> Brush.verticalGradient(
@@ -564,6 +647,37 @@ private fun GreetingScene(dayPart: DayPart, modifier: Modifier = Modifier) {
                     center = sun,
                 )
                 drawCircle(Color(0xFFFFFDF5), radius = height * 0.085f, center = sun)
+                // Дюны на горизонте, как в референсе.
+                val dune1 = Path().apply {
+                    moveTo(0f, height * 0.84f)
+                    cubicTo(width * 0.25f, height * 0.78f, width * 0.55f, height * 0.88f, width, height * 0.82f)
+                    lineTo(width, height)
+                    lineTo(0f, height)
+                    close()
+                }
+                drawPath(
+                    dune1,
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFF7C9A6).copy(alpha = 0.9f), Color(0xFFF2B58F)),
+                        startY = height * 0.78f,
+                        endY = height,
+                    ),
+                )
+                val dune2 = Path().apply {
+                    moveTo(0f, height * 0.92f)
+                    cubicTo(width * 0.3f, height * 0.86f, width * 0.6f, height * 0.96f, width, height * 0.9f)
+                    lineTo(width, height)
+                    lineTo(0f, height)
+                    close()
+                }
+                drawPath(
+                    dune2,
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFE9A985), Color(0xFFD9956F)),
+                        startY = height * 0.86f,
+                        endY = height,
+                    ),
+                )
             }
             DayPart.DAY -> {
                 val glow = Offset(width * 0.78f, height * 0.2f)
@@ -598,13 +712,24 @@ private fun GreetingScene(dayPart: DayPart, modifier: Modifier = Modifier) {
                     radius = height * 0.16f,
                     center = moon,
                 )
-                drawCircle(Color(0xFFFFF3CF), radius = height * 0.05f, center = moon)
-                // Полумесяц: тёмный круг перекрывает часть светлого.
-                drawCircle(
-                    Color(0xFF0D2A52),
-                    radius = height * 0.046f,
-                    center = moon + Offset(height * 0.03f, -height * 0.018f),
-                )
+                // Полумесяц: из полного круга «вычитаем» смещённый круг —
+                // граница остаётся ровной при любом фоне.
+                val moonRadius = height * 0.05f
+                val moonPath = Path().apply {
+                    addOval(Rect(center = moon, radius = moonRadius))
+                }
+                val cut = Path().apply {
+                    addOval(
+                        Rect(
+                            center = moon + Offset(moonRadius * 0.62f, -moonRadius * 0.36f),
+                            radius = moonRadius * 0.92f,
+                        ),
+                    )
+                }
+                val crescent = Path().apply {
+                    op(moonPath, cut, PathOperation.Difference)
+                }
+                drawPath(crescent, Color(0xFFFFF3CF))
                 stars.forEach { star ->
                     val twinkle = 0.45f + 0.55f * (0.5f + 0.5f * sin((time * 6.28f + star.phase).toDouble()).toFloat())
                     drawCircle(
@@ -665,24 +790,48 @@ private fun SubScaffold(
             Row(
                 modifier = Modifier
                     .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                // Кнопка «Назад» как на iOS: белая капсула с шевроном и подписью.
+                val backInteraction = remember { MutableInteractionSource() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .pressScale(backInteraction)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White)
+                        .clickable(
+                            interactionSource = backInteraction,
+                            indication = null,
+                            onClick = onBack,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Назад",
-                        tint = Color.White,
+                        tint = colorResource(R.color.vidikon_blue),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Назад",
+                        color = colorResource(R.color.vidikon_blue),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
+                Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = title,
                     color = Color.White,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 48.dp),
+                    textAlign = TextAlign.End,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(2.2f),
                 )
             }
         }
@@ -741,9 +890,11 @@ private fun SubmitButton(
     busy: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
         enabled = enabled && !busy,
+        interactionSource = interaction,
         shape = RoundedCornerShape(50),
         colors = ButtonDefaults.buttonColors(
             containerColor = colorResource(R.color.vidikon_blue),
@@ -752,6 +903,7 @@ private fun SubmitButton(
             disabledContentColor = Color.White,
         ),
         modifier = Modifier
+            .pressScale(interaction)
             .fillMaxWidth()
             .height(52.dp),
     ) {
