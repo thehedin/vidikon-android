@@ -430,6 +430,29 @@ private fun polar(center: Offset, radius: Float, angleDeg: Float): Offset {
     )
 }
 
+/** Брендовый сплэш-загрузчик: показывается при запуске и на время автовхода,
+ *  пока стартовый флоу и кабинет не готовы к показу. */
+@Composable
+fun SplashView(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colorResource(R.color.start_background)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            LogoLoader(size = 56.dp)
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "Видикон",
+                color = colorResource(R.color.start_text_gray),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
 // --- Приветствие после входа ---
 
 private enum class DayPart { MORNING, DAY, EVENING }

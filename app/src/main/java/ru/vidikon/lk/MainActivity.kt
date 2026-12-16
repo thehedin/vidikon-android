@@ -598,16 +598,21 @@ fun VidikonApp(
                     },
                 )
                 state.token != null -> if (showGreeting && state.pendingToken == null) {
-                    // Под приветствием остаётся экран логина: круг-приветствие
-                    // раскрывается из места кнопки «Войти» прямо поверх него,
+                    // Под приветствием остаётся фон предыдущего экрана: логин
+                    // при ручном входе, брендовый сплэш при автовходе —
+                    // круг-приветствие раскрывается прямо поверх него,
                     // как в референсе.
                     Box(modifier = Modifier.fillMaxSize()) {
-                        LoginScreen(
-                            padding = PaddingValues(0.dp),
-                            vm = vm,
-                            initialLogin = vm.uiState.sessionLogin.orEmpty(),
-                            onLogin = { _, _ -> },
-                        )
+                        if (state.autoLoggingIn) {
+                            SplashView()
+                        } else {
+                            LoginScreen(
+                                padding = PaddingValues(0.dp),
+                                vm = vm,
+                                initialLogin = vm.uiState.sessionLogin.orEmpty(),
+                                onLogin = { _, _ -> },
+                            )
+                        }
                         GreetingScreen(
                             name = greetingName(vm.uiState.activeProfile?.fio),
                             onFinished = { showGreeting = false },
@@ -634,6 +639,10 @@ fun VidikonApp(
                         onWipeAll = wipeAllData,
                     )
                 }
+                // Автовход по сохранённому профилю: стартовый флоу не мелькаем —
+                // брендовый сплэш, пока сессия восстанавливается. Системный
+                // спиннер в этот момент скрыт (см. условие оверлея ниже).
+                state.autoLoggingIn -> SplashView()
                 else -> StartFlow(
                     vm = vm,
                     onLogin = { login, password ->
@@ -642,7 +651,10 @@ fun VidikonApp(
                 )
             }
 
-            if (state.loading || state.profileBusy) {
+            // Системный спиннер не нужен, пока автовход показывает брендовый
+            // сплэш: два лоадера поверх друг друга выглядели бы дублированием.
+            val splashActive = state.autoLoggingIn && state.token == null
+            if ((state.loading || state.profileBusy) && !splashActive) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

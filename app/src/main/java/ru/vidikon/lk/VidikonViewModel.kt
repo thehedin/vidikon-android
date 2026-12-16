@@ -178,6 +178,9 @@ data class UiState(
     val profileMessage: String? = null,
     /** Список профилей прочитан из хранилища хотя бы раз (cold start завершён). */
     val profilesLoaded: Boolean = false,
+    /** Идёт автоматический вход по сохранённому профилю при старте:
+     *  стартовый флоу не показываем — только брендовый сплэш. */
+    val autoLoggingIn: Boolean = false,
     /** Прерванный в прошлый раз выход доведён до конца: PIN мог быть снят. */
     val wipeRecovered: Boolean = false,
     /**
@@ -265,7 +268,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 !uiState.loading &&
                 !uiState.profileBusy
             ) {
-                login(active.login, active.password)
+                login(active.login, active.password, auto = true)
             }
         }
     }
@@ -305,7 +308,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Вход с экрана логина: после успеха профиль сохраняется или обновляется. */
-    fun login(login: String, password: String) {
+    fun login(login: String, password: String, auto: Boolean = false) {
         // Повторный тап не должен стартовать второй вход параллельно с первым
         // или со сменой профиля: перезапуск scope отменил бы чужую операцию.
         if (uiState.loading || uiState.profileBusy) return
@@ -321,6 +324,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         sessionScope.launch {
             uiState = uiState.copy(
                 loading = true,
+                autoLoggingIn = auto,
                 message = null,
                 successMessage = null,
                 profileMessage = null,
@@ -340,6 +344,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             val limit = saved.profiles.size >= ProfileRules.MAX_PROFILES
                             uiState = uiState.copy(
                                 loading = false,
+                                autoLoggingIn = false,
                                 message = if (limit) {
                                     "Можно сохранить не больше " +
                                         "${ProfileRules.MAX_PROFILES} профилей. Вход не выполнен."
@@ -354,6 +359,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
                     is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
                         loading = false,
+                        autoLoggingIn = false,
                         sessionLogin = login,
                         sessionPassword = password,
                         pendingToken = result.pendingToken,
@@ -363,6 +369,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
                     is LoginResult.Failure -> uiState = uiState.copy(
                         loading = false,
+                        autoLoggingIn = false,
                         message = result.message,
                     )
                 }
@@ -373,6 +380,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 // а не роняем приложение.
                 uiState = uiState.copy(
                     loading = false,
+                    autoLoggingIn = false,
                     message = exception.message ?: "Не удалось подключиться к кабинету",
                 )
             }
@@ -1614,6 +1622,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             loading = false,
             profileBusy = false,
             token = null,
+            autoLoggingIn = false,
             pendingToken = start.result.pendingToken,
             passwordChangeForm = start.result.form,
             passwordChangeMessage = null,
@@ -2061,6 +2070,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             loading = true,
             wipePending = true,
             token = null,
+            autoLoggingIn = false,
             pendingToken = null,
             passwordChangeForm = null,
             savedProfiles = emptyList(),
