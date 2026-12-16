@@ -181,6 +181,9 @@ data class UiState(
     /** Идёт автоматический вход по сохранённому профилю при старте:
      *  стартовый флоу не показываем — только брендовый сплэш. */
     val autoLoggingIn: Boolean = false,
+    /** Показывать приветствие по имени: ставится синхронно с токеном при
+     *  переходе «нет сессии → сессия», гасится по завершении анимации. */
+    val greetingActive: Boolean = false,
     /** Прерванный в прошлый раз выход доведён до конца: PIN мог быть снят. */
     val wipeRecovered: Boolean = false,
     /**
@@ -1732,6 +1735,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         saved: ProfileState,
     ): Boolean {
         if (saved.activeFor(login) == null) return false
+        // Приветствие — только при переходе «нет сессии → сессия»; выставляем
+        // синхронно с токеном, иначе кабинет успевает отрисоваться кадром ранее.
+        val hadNoSession = uiState.token == null
         // Новая сессия подтверждена — сохранённая прежняя больше не нужна.
         sessionBackup?.repository?.logout()
         sessionBackup = null
@@ -1742,6 +1748,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             // к абоненту после выхода и повторного входа без смерти процесса.
             profilesLoaded = true,
             token = result.token,
+            greetingActive = hadNoSession,
             balance = result.balance,
             accounts = result.accounts,
             payments = emptyList(),
@@ -2019,6 +2026,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         finishSignOut(message, successMessage, onFinished)
     }
 
+    /** Приветствие отыграно — открываем кабинет. */
+    fun dismissGreeting() {
+        uiState = uiState.copy(greetingActive = false)
+    }
+
     /** Экран входа после неудачного автовхода: профили и их снимки сохраняются. */
     private suspend fun loseSession(message: String? = null) {
         // Сначала читаем хранилище и сбрасываем состояние: перезапуск scope
@@ -2073,6 +2085,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             wipePending = true,
             token = null,
             autoLoggingIn = false,
+            greetingActive = false,
             pendingToken = null,
             passwordChangeForm = null,
             savedProfiles = emptyList(),
