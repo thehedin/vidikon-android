@@ -2101,6 +2101,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     "Не удалось полностью удалить данные. Перезапустите приложение."
                 },
                 successMessage = successMessage.takeIf { wiped },
+                // Профили только что очищены (или очистка не удалась — их
+                // всё равно нельзя показывать): стартовый флоу готов к работе,
+                // перечитывать некому — initialize() уже отработал на старте.
+                profilesLoaded = true,
                 // Маркер остался на диске: вход закрыт, пока очистка не доведена
                 // до конца (следующий холодный старт сделает это сам).
                 wipePending = !wiped,
