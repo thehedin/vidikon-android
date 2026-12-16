@@ -511,23 +511,9 @@ fun VidikonApp(
         }
     }
 
-    // Приветствие после входа показывается при каждом переходе
-    // «нет сессии → сессия» в этой сессии процесса, включая автовход.
-    var showGreeting by remember { mutableStateOf(false) }
-    var greetingSeen by remember { mutableStateOf(false) }
-    LaunchedEffect(state.token) {
-        val token = state.token
-        when {
-            token == null -> {
-                greetingSeen = false
-                showGreeting = false
-            }
-            !greetingSeen -> {
-                greetingSeen = true
-                showGreeting = true
-            }
-        }
-    }
+    // Приветствие после входа теперь живёт в состоянии модели
+    // (greetingActive): флаг ставится синхронно с токеном, поэтому кабинет
+    // не успевает отрисоваться до приветствия — раньше мелькал баланс.
 
     // Системное разрешение спрашиваем только по действию пользователя на экране
     // уведомлений, а не на холодном старте: иначе отказ менял бы настройки
@@ -598,7 +584,7 @@ fun VidikonApp(
                         )
                     },
                 )
-                state.token != null -> if (showGreeting && state.pendingToken == null) {
+                state.token != null -> if (state.greetingActive && state.pendingToken == null) {
                     // Под приветствием остаётся фон предыдущего экрана: логин
                     // при ручном входе, брендовый сплэш при автовходе —
                     // круг-приветствие раскрывается прямо поверх него,
@@ -616,7 +602,7 @@ fun VidikonApp(
                         }
                         GreetingScreen(
                             name = greetingName(vm.uiState.activeProfile?.fio),
-                            onFinished = { showGreeting = false },
+                            onFinished = { vm.dismissGreeting() },
                         )
                     }
                 } else {
