@@ -137,6 +137,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.colorResource
 import ru.vidikon.lk.ui.GreetingScreen
 import ru.vidikon.lk.ui.LogoLoader
+import ru.vidikon.lk.ui.SplashView
 import ru.vidikon.lk.ui.StartField
 import ru.vidikon.lk.ui.StartFlow
 import ru.vidikon.lk.ui.VidikonColorScheme
