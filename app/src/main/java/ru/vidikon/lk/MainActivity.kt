@@ -469,6 +469,29 @@ fun VidikonApp(
     var notificationPreferences by remember { mutableStateOf(notificationStore.preferences()) }
     val previousToken = remember { mutableStateOf<String?>(null) }
 
+    // Разрешения при первой установке: сразу спрашиваем уведомления
+    // (Android 13+) и после согласия — исключение из оптимизации батареи.
+    val startupPermissionRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) requestBatteryExemptionOnce(context, notificationStore)
+    }
+    LaunchedEffect(Unit) {
+        if (notificationStore.permissionRequestShown) return@LaunchedEffect
+        notificationStore.permissionRequestShown = true
+        val needDialog = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needDialog) {
+            startupPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            // Разрешение уже выдано системой или не требуется — просим батарею.
+            requestBatteryExemptionOnce(context, notificationStore)
+        }
+    }
+
     LaunchedEffect(state.token) {
         val token = state.token
         if (previousToken.value != token) {

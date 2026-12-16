@@ -43,6 +43,11 @@ class NotificationStateStore(
         get() = prefs.getBoolean(KEY_BATTERY_REQUEST_SHOWN, false)
         set(value) = prefs.edit { putBoolean(KEY_BATTERY_REQUEST_SHOWN, value) }
 
+    /** Запрос разрешения на уведомления тоже один раз на установку. */
+    var permissionRequestShown: Boolean
+        get() = prefs.getBoolean(KEY_PERMISSION_REQUEST_SHOWN, false)
+        set(value) = prefs.edit { putBoolean(KEY_PERMISSION_REQUEST_SHOWN, value) }
+
     /** Ключ последнего показанного поста: запасной путь для ответа ВК без id. */
     var lastPostKey: String?
         get() = prefs.getString(KEY_POST, null)
@@ -141,7 +146,9 @@ class NotificationStateStore(
      *  Системный флаг запроса оптимизации батареи сохраняем. */
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен, чтобы выход подтвердил очистку.
     fun clear(): Boolean {
-        val keys = prefs.all.keys.filter { it != KEY_BATTERY_REQUEST_SHOWN }
+        val keys = prefs.all.keys.filter {
+            it != KEY_BATTERY_REQUEST_SHOWN && it != KEY_PERMISSION_REQUEST_SHOWN
+        }
         return prefs.edit().apply {
             keys.forEach { remove(it) }
         }.commit()
@@ -190,6 +197,7 @@ class NotificationStateStore(
         const val KEY_BALANCE_NOTIFIED_CYCLE = "balance_notified_cycle"
         const val KEY_SCHEDULE_VERSION = "schedule_version"
         const val KEY_BATTERY_REQUEST_SHOWN = "battery_request_shown"
+        const val KEY_PERMISSION_REQUEST_SHOWN = "permission_request_shown"
         const val PREF_MASTER = "pref_master"
         const val PREF_NEWS = "pref_news"
         const val PREF_BALANCE = "pref_balance"
