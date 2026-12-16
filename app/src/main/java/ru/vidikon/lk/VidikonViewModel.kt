@@ -321,10 +321,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             )
             return
         }
+        // Флаг автовхода — синхронно, до launch: иначе между чтением профилей
+        // и первым кадром корутины успевает отрисоваться стартовый флоу.
+        uiState = uiState.copy(autoLoggingIn = auto)
         sessionScope.launch {
             uiState = uiState.copy(
                 loading = true,
-                autoLoggingIn = auto,
                 message = null,
                 successMessage = null,
                 profileMessage = null,
