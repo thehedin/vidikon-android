@@ -684,12 +684,13 @@ fun VidikonApp(
 
             // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
             // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
-            // возвращает на вкладку «Баланс» и показывает итог.
+            // возвращает на вкладку «Баланс» и показывает итог — но только
+            // если пользователь дошёл дальше страницы ввода карты.
             state.paymentGatewayUrl?.let { url ->
                 PaymentGatewayScreen(
                     url = url,
-                    onClose = {
-                        vm.paymentWindowClosed()
+                    onClose = { progressed ->
+                        vm.paymentWindowClosed(progressed)
                         onPaymentClosedToBalance()
                     },
                 )
@@ -4254,14 +4255,18 @@ private const val CABINET_HOST = "cabinet.vidikon.tv"
 @Composable
 private fun PaymentGatewayScreen(
     url: String,
-    onClose: () -> Unit,
+    onClose: (progressed: Boolean) -> Unit,
 ) {
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableStateOf(0) }
 
+    // Пользователь уходил со стартовой страницы шлюза (жал «Оплатить»,
+    // попадал на 3-D Secure): признак того, что оплата хотя бы начиналась.
+    var progressed by remember { mutableStateOf(false) }
+
     BackHandler {
         val view = webViewRef.value
-        if (view?.canGoBack() == true) view.goBack() else onClose()
+        if (view?.canGoBack() == true) view.goBack() else onClose(progressed)
     }
 
     Column(modifier = Modifier.fillMaxSize().background(colorResource(R.color.start_background))) {
@@ -4273,7 +4278,7 @@ private fun PaymentGatewayScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            TextButton(onClick = onClose) {
+            TextButton(onClick = { onClose(progressed) }) {
                 Text("Закрыть", color = Color.White)
             }
             Text(
@@ -4323,10 +4328,14 @@ private fun PaymentGatewayScreen(
                         ): Boolean {
                             if (target == null) return false
                             val uri = target.toUri()
+                            // Любой переход основного кадра внутри шлюза —
+                            // признак того, что пользователь начал оплату.
+                            if (mainFrame) progressed = true
                             if (uri.host?.equals(CABINET_HOST, ignoreCase = true) == true) {
                                 // Возврат шлюза на кабинет (даже в подрамнике):
                                 // платёжная сессия завершена, окно больше не нужно.
-                                onClose()
+                                progressed = true
+                                onClose(progressed)
                                 return true
                             }
                             if (!mainFrame) return false
@@ -4366,7 +4375,7 @@ private fun PaymentGatewayScreen(
                 .padding(16.dp),
         ) {
             TextButton(
-                onClick = onClose,
+                onClick = { onClose(progressed) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
