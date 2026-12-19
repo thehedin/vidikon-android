@@ -117,6 +117,34 @@ object AppNotifications {
         )
     }
 
+    /**
+     * Подтверждение зачисления оплаты, отправленной из приложения:
+     * это ответ на действие самого пользователя, поэтому не зависит
+     * от переключателя «Новые платежи».
+     */
+    fun showPaymentCredited(
+        context: Context,
+        profileId: String,
+        contract: String?,
+        address: String?,
+        amount: Double,
+    ): Boolean {
+        val body = listOfNotNull(
+            "Платёж на сумму ${formatRubles(amount)} зачислен на баланс",
+            profileLine(contract, address),
+        ).joinToString("\n")
+        return show(
+            context = context,
+            id = profileNotificationId(profileId, ID_PAYMENT_BASE),
+            channel = CHANNEL_BILLING,
+            title = "Платёж зачислен",
+            text = body,
+            publicText = "Платёж зачислен на баланс",
+            tab = TAB_PAYMENTS,
+            profileId = profileId,
+        )
+    }
+
     fun tabFromExtra(value: String?): HomeTab = when (value) {
         TAB_NEWS -> HomeTab.Notifications
         TAB_PAYMENTS -> HomeTab.Payments

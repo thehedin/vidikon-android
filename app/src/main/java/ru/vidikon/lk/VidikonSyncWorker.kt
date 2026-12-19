@@ -530,20 +530,6 @@ class VidikonSyncWorker(
         listOf(it.id?.toString().orEmpty(), it.date).joinToString("|")
     }
 
-    // Номер платежа уникален, поэтому статус/сумма не создают повторное уведомление.
-    private fun paymentKey(payment: Payment?): String? = payment?.let {
-        val id = it.paymentId?.trim().orEmpty()
-        if (id.isNotEmpty()) {
-            "id:$id"
-        } else {
-            listOf(
-                it.date.orEmpty(),
-                it.amount.orEmpty(),
-                it.status.orEmpty(),
-            ).joinToString("|")
-        }
-    }
-
     companion object {
         private const val WORK_NAME = "vidikon_periodic_sync"
 
@@ -707,6 +693,30 @@ internal fun parseCabinetDate(raw: String?): Triple<Int, Int, Int>? {
         )
     }
     return null
+}
+
+/** Номер платежа уникален, поэтому статус/сумма не создают повторное уведомление. */
+internal fun paymentKey(payment: Payment?): String? = payment?.let {
+    val id = it.paymentId?.trim().orEmpty()
+    if (id.isNotEmpty()) {
+        "id:$id"
+    } else {
+        listOf(
+            it.date.orEmpty(),
+            it.amount.orEmpty(),
+            it.status.orEmpty(),
+        ).joinToString("|")
+    }
+}
+
+/**
+ * День платежа одним числом (ггггммдд): история кабинета хранит даты без
+ * времени, поэтому «зачисление после отправки на шлюз» проверяется по дням.
+ * 0 — дату прочитать не удалось: такую запись считаем совпадающей.
+ */
+internal fun paymentDayNumber(payment: Payment?): Int {
+    val (day, month, year) = parseCabinetDate(payment?.date) ?: return 0
+    return year * 10_000 + month * 100 + day
 }
 
 private fun normalizeYear(year: Int): Int = if (year < 100) 2000 + year else year
