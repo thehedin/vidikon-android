@@ -1311,9 +1311,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * Окно оплаты закрыто (кнопкой, системной навигацией или возвратом шлюза
      * на домен кабинета): сразу проверяем историю — зачисление могло пройти
      * уже сейчас, а дальше заявку догонит PaymentCheckWorker.
+     *
+     * [progressed] — пользователь уходил со стартовой страницы шлюза (жал
+     * «Оплатить», попадал на 3-D Secure). Если нет — оплаты, скорее всего,
+     * не было: экран результата не показываем, заявку оставляем тихо (её
+     * закроет тихая проверка при возвращении в приложение или срок жизни).
      */
-    fun paymentWindowClosed() {
+    fun paymentWindowClosed(progressed: Boolean) {
         uiState = uiState.copy(paymentGatewayUrl = null)
+        if (!progressed) return
         checkPendingCredit()
     }
 
