@@ -4412,7 +4412,7 @@ private fun PaymentResultScreen(
         ) {
             Spacer(Modifier.height(56.dp))
             Text(
-                text = if (result.credited) "Платёж зачислен" else "Оплата принята",
+                text = if (result.credited) "Выполнен" else "Ожидание зачисления…",
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
@@ -4432,6 +4432,13 @@ private fun PaymentResultScreen(
             Spacer(Modifier.height(10.dp))
             if (result.credited) {
                 Text(
+                    text = "Платёж на сумму ${result.amount.orEmpty()} зачислен на баланс",
+                    fontSize = 16.sp,
+                    color = colorResource(R.color.start_text_dark),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
                     text = "Баланс: ${result.balance.orEmpty()}",
                     fontSize = 20.sp,
                     color = colorResource(R.color.start_text_dark),
@@ -4439,7 +4446,7 @@ private fun PaymentResultScreen(
                 )
             } else {
                 Text(
-                    text = "Мы сообщим, когда платёж будет зачислен на баланс",
+                    text = "Проверяем автоматически, пока открыто это окно",
                     fontSize = 16.sp,
                     color = colorResource(R.color.start_text_gray),
                     textAlign = TextAlign.Center,

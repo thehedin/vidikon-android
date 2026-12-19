@@ -68,6 +68,9 @@ class VidikonRepository(
     suspend fun payments(from: String? = null, to: String? = null): PaymentsResponse =
         client.payments(from, to)
 
+    /** Только история платежей — для частых проверок зачисления. */
+    suspend fun paymentHistory(): List<Payment> = client.paymentHistory()
+
     suspend fun paymentForm(): PaymentFormInfo = client.paymentForm()
 
     suspend fun promisedPayment(): PromisedPaymentInfo = client.promisedPayment()
