@@ -335,6 +335,12 @@ class MainActivity : FragmentActivity() {
                         profileRequestVersion.intValue += 1
                     },
                     onTabRequestConsumed = { requestedTab.value = HomeTab.Balance },
+                    // Закрытие окна оплаты возвращает пользователя на вкладку
+                    // «Баланс» — там же откроется итоговый экран.
+                    onPaymentClosedToBalance = {
+                        requestedTab.value = HomeTab.Balance
+                        requestedTabVersion.intValue += 1
+                    },
                 )
             }
         }
@@ -387,6 +393,7 @@ fun VidikonApp(
     profileRequestVersion: Int = 0,
     onProfileRequestHandled: () -> Unit = {},
     onTabRequestConsumed: () -> Unit = {},
+    onPaymentClosedToBalance: () -> Unit = {},
 ) {
     val state = vm.uiState
     val context = LocalContext.current
@@ -405,6 +412,17 @@ fun VidikonApp(
         )
     }
     val scope = rememberCoroutineScope()
+
+    // Возвращение на передний план: заявка на оплату могла дождаться
+    // зачисления, пока процесс был закрыт, — проверяем сразу.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.onAppResumed()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Чтение настроек входа (первое обращение к Keystore) — только в фоне.
     LaunchedEffect(Unit) {
@@ -665,11 +683,23 @@ fun VidikonApp(
             }
 
             // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
-            // ввод карты остаётся на HTTPS-странице шлюза.
+            // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
+            // возвращает на вкладку «Баланс» и показывает итог.
             state.paymentGatewayUrl?.let { url ->
                 PaymentGatewayScreen(
                     url = url,
-                    onClose = { vm.paymentWindowClosed() },
+                    onClose = {
+                        vm.paymentWindowClosed()
+                        onPaymentClosedToBalance()
+                    },
+                )
+            }
+
+            // Итог оплаты: крупный статус и свежий баланс при зачислении.
+            state.paymentResult?.let { result ->
+                PaymentResultScreen(
+                    result = result,
+                    onClose = { vm.dismissPaymentResult() },
                 )
             }
 
@@ -4262,7 +4292,9 @@ private fun PaymentGatewayScreen(
             )
         }
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .weight(1f),
             factory = { ctx ->
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
@@ -4289,21 +4321,19 @@ private fun PaymentGatewayScreen(
                             target: String?,
                             mainFrame: Boolean,
                         ): Boolean {
-                            if (target == null || !mainFrame) return false
+                            if (target == null) return false
                             val uri = target.toUri()
+                            if (uri.host?.equals(CABINET_HOST, ignoreCase = true) == true) {
+                                // Возврат шлюза на кабинет (даже в подрамнике):
+                                // платёжная сессия завершена, окно больше не нужно.
+                                onClose()
+                                return true
+                            }
+                            if (!mainFrame) return false
                             return when (uri.scheme?.lowercase()) {
-                                "https" -> {
-                                    if (uri.host?.equals(CABINET_HOST, ignoreCase = true) == true) {
-                                        // Возврат шлюза на кабинет: платёжная
-                                        // сессия завершена, окно больше не нужно.
-                                        onClose()
-                                        true
-                                    } else {
-                                        // Страницы банков 3-D Secure живут на
-                                        // чужих доменах: загружаем их в окне.
-                                        false
-                                    }
-                                }
+                                // Страницы банков 3-D Secure живут на чужих
+                                // доменах: загружаем их в окне.
+                                "https" -> false
                                 // http, intent:, javascript: и прочее — не
                                 // открываем ни в окне, ни снаружи.
                                 else -> true
@@ -4327,12 +4357,109 @@ private fun PaymentGatewayScreen(
                 }
             },
         )
+        // Закрытие из окна: пользователь оплатил (или передумал) — возврат
+        // на вкладку «Баланс», где откроется итоговый экран.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colorResource(R.color.start_background))
+                .padding(16.dp),
+        ) {
+            TextButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colorResource(R.color.vidikon_blue)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorResource(R.color.vidikon_blue),
+                ),
+            ) {
+                Text("Закрыть", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            }
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             webViewRef.value?.destroy()
             webViewRef.value = null
+        }
+    }
+}
+
+/**
+ * Итог оплаты: крупный статус, свежий баланс при зачислении и кнопка
+ * возврата на вкладку «Баланс» (вкладка уже выбрана при закрытии окна).
+ */
+@Composable
+private fun PaymentResultScreen(
+    result: PaymentResult,
+    onClose: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colorResource(R.color.start_background)),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(24.dp),
+        ) {
+            Spacer(Modifier.height(56.dp))
+            Text(
+                text = if (result.credited) "Платёж зачислен" else "Оплата принята",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                color = colorResource(
+                    if (result.credited) R.color.vidikon_blue else R.color.start_text_dark,
+                ),
+            )
+            if (!result.amount.isNullOrBlank()) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = result.amount,
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colorResource(R.color.start_text_dark),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            if (result.credited) {
+                Text(
+                    text = "Баланс: ${result.balance.orEmpty()}",
+                    fontSize = 20.sp,
+                    color = colorResource(R.color.start_text_dark),
+                    textAlign = TextAlign.Center,
+                )
+            } else {
+                Text(
+                    text = "Мы сообщим, когда платёж будет зачислен на баланс",
+                    fontSize = 16.sp,
+                    color = colorResource(R.color.start_text_gray),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colorResource(R.color.vidikon_blue)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorResource(R.color.vidikon_blue),
+                ),
+            ) {
+                Text("К балансу", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
