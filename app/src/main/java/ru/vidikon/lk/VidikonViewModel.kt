@@ -118,6 +118,8 @@ data class UiState(
     val paymentForm: PaymentFormInfo? = null,
     /** Нативное окно оплаты открыто: шлюз показывается внутри приложения. */
     val paymentGatewayUrl: String? = null,
+    /** Итог оплаты: крупный экран результата поверх вкладки «Баланс». */
+    val paymentResult: PaymentResult? = null,
     val paymentSuggestedSum: String? = null,
     val promisedInfo: PromisedPaymentInfo? = null,
     val paymentBusy: Boolean = false,
@@ -199,6 +201,15 @@ data class UiState(
     val activeProfile: Profile?
         get() = savedProfiles.firstOrNull { it.id == activeProfileId }
 }
+
+/** Итог оплаты из нативного окна: показывается крупным экраном результата. */
+data class PaymentResult(
+    /** Платёж найден в истории кабинета — зачислен. */
+    val credited: Boolean,
+    val amount: String?,
+    /** Свежий баланс — только при зачислении. */
+    val balance: String?,
+)
 
 class VidikonViewModel(application: Application) : AndroidViewModel(application) {
     private val profileStore = ProfileStore(application)
@@ -1296,12 +1307,35 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      */
     fun paymentWindowClosed() {
         uiState = uiState.copy(paymentGatewayUrl = null)
+        checkPendingCredit()
+    }
+
+    /** Итоговый экран закрыт — возвращаемся на вкладку «Баланс». */
+    fun dismissPaymentResult() {
+        uiState = uiState.copy(paymentResult = null)
+    }
+
+    /** Приложение вернулось на передний план: заявка могла ждать зачисления,
+     *  пока процесс был закрыт, — проверяем сразу и обновляем баланс. */
+    fun onAppResumed() {
+        // Окно оплаты открыто: проверку выполнит его закрытие.
+        if (uiState.paymentGatewayUrl != null) return
+        checkPendingCredit()
+    }
+
+    /**
+     * Проверка заявки на зачисление. При зачислении сразу тянет свежий
+     * дашборд — вкладка «Баланс» не должна показывать старое до перезапуска.
+     */
+    private fun checkPendingCredit() {
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
         val startedAt = store.pendingPaymentStartedAt
         if (startedAt == 0L) return
+        val attemptSum = store.pendingPaymentSum
         sessionScope.launch {
             var credited: Payment? = null
+            var balanceText: String? = null
             try {
                 val payments = readSession { repository.payments() }.items
                 synchronized(notificationStateLock) {
@@ -1321,6 +1355,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         store.pendingPaymentStartedAt = 0L
                     }
                 }
+                if (credited != null) {
+                    val dashboard = readSession { repository.dashboard() }
+                    balanceText = listOfNotNull(
+                        dashboard.balance.balance,
+                        dashboard.balance.currency,
+                    ).filter { it.isNotBlank() }.joinToString(" ")
+                    // Баланс в состоянии тоже обновляем: вкладка «Баланс»
+                    // под результатом должна показывать свежую сумму.
+                    uiState = uiState.copy(
+                        balance = dashboard.balance,
+                        accounts = dashboard.accounts,
+                    )
+                }
             } catch (exception: SessionExpiredException) {
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
                 return@launch
@@ -1330,12 +1377,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 // Проверка не удалась — заявка осталась, воркер догонит её сам.
             }
             uiState = uiState.copy(
-                paymentMessage = credited?.let { payment ->
-                    "Платёж на сумму ${payment.amount?.trim().orEmpty()} зачислен на баланс"
-                } ?: "Платёж пока не отражён в кабинете. Мы сообщим, когда он будет зачислен.",
-                paymentMessageSuccess = true,
+                paymentResult = PaymentResult(
+                    credited = credited != null,
+                    amount = credited?.amount?.trim().orEmpty().ifBlank { attemptSum },
+                    balance = balanceText,
+                ),
             )
-            PaymentCheckWorker.start(getApplication())
+            if (credited == null) PaymentCheckWorker.start(getApplication())
         }.also { paymentJob = it }
     }
 
@@ -1823,6 +1871,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             passwordChangeMessage = null,
             paymentForm = null,
             paymentGatewayUrl = null,
+            paymentResult = null,
             paymentSuggestedSum = null,
             promisedInfo = null,
             paymentBusy = false,

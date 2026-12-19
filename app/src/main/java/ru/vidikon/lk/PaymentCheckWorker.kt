@@ -92,14 +92,14 @@ class PaymentCheckWorker(
                             stillPending = true
                             continue
                         }
-                        synchronized(notificationStateLock) {
+                        val match = synchronized(notificationStateLock) {
                             if (WipeState.isPending(applicationContext)) return stillPending
-                            val match = matchPendingPayment(
+                            val found = matchPendingPayment(
                                 payments = payments,
                                 seenKeys = state.seenPaymentKeys,
                                 startedAt = startedAt,
                             )
-                            if (match != null) {
+                            if (found != null) {
                                 // Платёж появился в истории: помечаем его увиденным
                                 // для общего движка и гасим заявку.
                                 val known = payments.mapNotNull { paymentKey(it) }
@@ -109,25 +109,38 @@ class PaymentCheckWorker(
                                         .toSet()
                                 state.pendingPaymentSum = null
                                 state.pendingPaymentStartedAt = 0L
-                                // Уведомление — ответ на действие самого пользователя:
-                                // категория «Новые платежи» на него не влияет.
-                                if (preferences.master) {
-                                    val profile = if (profileId == LEGACY_PROFILE_ID) {
-                                        null
-                                    } else {
-                                        profileStore.state().profiles.firstOrNull { it.id == profileId }
-                                    }
-                                    AppNotifications.showPaymentCredited(
-                                        context = applicationContext,
-                                        profileId = profileId,
-                                        contract = profile?.contract ?: credentials.first,
-                                        address = profile?.address,
-                                        amount = parseMoney(match.amount) ?: 0.0,
+                            }
+                            found
+                        }
+                        if (match != null) {
+                            // Уведомление — ответ на действие самого пользователя:
+                            // категория «Новые платежи» на него не влияет.
+                            if (preferences.master) {
+                                val profile = if (profileId == LEGACY_PROFILE_ID) {
+                                    null
+                                } else {
+                                    profileStore.state().profiles.firstOrNull { it.id == profileId }
+                                }
+                                AppNotifications.showPaymentCredited(
+                                    context = applicationContext,
+                                    profileId = profileId,
+                                    contract = profile?.contract ?: credentials.first,
+                                    address = profile?.address,
+                                    amount = parseMoney(match.amount) ?: 0.0,
+                                )
+                            }
+                            // Снимок для списка профилей: зачисление меняет баланс.
+                            if (profileId != LEGACY_PROFILE_ID) {
+                                attemptOrNull { repository.dashboard() }?.let { dashboard ->
+                                    profileStore.updateSnapshot(
+                                        id = profileId,
+                                        balance = dashboard.balance.balance,
+                                        currency = dashboard.balance.currency,
                                     )
                                 }
-                            } else {
-                                stillPending = true
                             }
+                        } else {
+                            stillPending = true
                         }
                     }
 
