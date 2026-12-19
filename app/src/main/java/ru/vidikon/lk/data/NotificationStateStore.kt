@@ -115,6 +115,25 @@ class NotificationStateStore(
             putBoolean(scoped(KEY_PAYMENT_BASELINE_READY), value)
         }
 
+    /**
+     * Заявка на оплату, ожидающая зачисления: сумма строки формы и время
+     * отправки на шлюз. Живёт до зачисления (платёж появился в истории),
+     * до истечения срока или до очистки при выходе.
+     */
+    var pendingPaymentSum: String?
+        get() = prefs.getString(scoped(KEY_PENDING_PAYMENT_SUM), null)
+        set(value) = prefs.edit {
+            if (value == null) {
+                remove(scoped(KEY_PENDING_PAYMENT_SUM))
+            } else {
+                putString(scoped(KEY_PENDING_PAYMENT_SUM), value)
+            }
+        }
+
+    var pendingPaymentStartedAt: Long
+        get() = prefs.getLong(scoped(KEY_PENDING_PAYMENT_STARTED_AT), 0L)
+        set(value) = prefs.edit { putLong(scoped(KEY_PENDING_PAYMENT_STARTED_AT), value) }
+
     /** Версия расписания WorkManager, чтобы не сбрасывать таймер при обычном открытии. */
     var scheduleVersion: String?
         get() = prefs.getString(KEY_SCHEDULE_VERSION, null)
@@ -198,6 +217,8 @@ class NotificationStateStore(
         const val KEY_SCHEDULE_VERSION = "schedule_version"
         const val KEY_BATTERY_REQUEST_SHOWN = "battery_request_shown"
         const val KEY_PERMISSION_REQUEST_SHOWN = "permission_request_shown"
+        const val KEY_PENDING_PAYMENT_SUM = "pending_payment_sum"
+        const val KEY_PENDING_PAYMENT_STARTED_AT = "pending_payment_started_at"
         const val PREF_MASTER = "pref_master"
         const val PREF_NEWS = "pref_news"
         const val PREF_BALANCE = "pref_balance"

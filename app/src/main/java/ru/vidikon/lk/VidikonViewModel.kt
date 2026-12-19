@@ -22,6 +22,7 @@ import ru.vidikon.lk.data.AddProfileResult
 import ru.vidikon.lk.data.BalanceResponse
 import ru.vidikon.lk.data.CredentialStore
 import ru.vidikon.lk.data.Dashboard
+import ru.vidikon.lk.data.LEGACY_PROFILE_ID
 import ru.vidikon.lk.data.LoginResult
 import ru.vidikon.lk.data.NotificationStateStore
 import ru.vidikon.lk.data.PasswordChangeForm
@@ -115,6 +116,8 @@ data class UiState(
     val periodFrom: String = defaultPeriod().first,
     val periodTo: String = defaultPeriod().second,
     val paymentForm: PaymentFormInfo? = null,
+    /** Нативное окно оплаты открыто: шлюз показывается внутри приложения. */
+    val paymentGatewayUrl: String? = null,
     val paymentSuggestedSum: String? = null,
     val promisedInfo: PromisedPaymentInfo? = null,
     val paymentBusy: Boolean = false,
@@ -790,6 +793,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             paymentMessage = null,
             paymentMessageSuccess = false,
             paymentBusy = false,
+            paymentGatewayUrl = null,
         )
     }
 
@@ -1248,7 +1252,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }.also { voluntaryJob = it }
     }
 
-    fun submitPayment(sum: String, email: String, onGateway: (String) -> Unit) {
+    fun submitPayment(sum: String, email: String) {
         // Кнопка блокируется на время отправки, но повторный тап может прийти
         // до перерисовки: не создаём вторую платёжную сессию.
         if (uiState.paymentBusy) return
@@ -1260,8 +1264,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             )
             try {
                 val url = repository.submitPayment(sum, email)
-                uiState = uiState.copy(paymentBusy = false)
-                onGateway(url)
+                // Шлюз принят заявку: фиксируем её до зачисления и открываем
+                // нативное окно оплаты вместо системного браузера.
+                rememberPendingPayment(sum)
+                uiState = uiState.copy(paymentBusy = false, paymentGatewayUrl = url)
             } catch (exception: SessionExpiredException) {
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
@@ -1273,6 +1279,64 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }.also { paymentJob = it }
+    }
+
+    /** Заявка ждёт зачисления: сумма и время отправки хранятся в состоянии абонента. */
+    private fun rememberPendingPayment(sum: String) {
+        val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
+        val store = NotificationStateStore(getApplication(), profileId)
+        store.pendingPaymentSum = sum.trim()
+        store.pendingPaymentStartedAt = System.currentTimeMillis()
+    }
+
+    /**
+     * Окно оплаты закрыто (кнопкой, системной навигацией или возвратом шлюза
+     * на домен кабинета): сразу проверяем историю — зачисление могло пройти
+     * уже сейчас, а дальше заявку догонит PaymentCheckWorker.
+     */
+    fun paymentWindowClosed() {
+        uiState = uiState.copy(paymentGatewayUrl = null)
+        val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
+        val store = NotificationStateStore(getApplication(), profileId)
+        val startedAt = store.pendingPaymentStartedAt
+        if (startedAt == 0L) return
+        sessionScope.launch {
+            var credited: Payment? = null
+            try {
+                val payments = readSession { repository.payments() }.items
+                synchronized(notificationStateLock) {
+                    val match = matchPendingPayment(
+                        payments = payments,
+                        seenKeys = store.seenPaymentKeys,
+                        startedAt = startedAt,
+                    )
+                    if (match != null) {
+                        credited = match
+                        // Платёж показан в приложении — помечаем его увиденным,
+                        // чтобы общее уведомление «новый платёж» не повторилось.
+                        val known = payments.mapNotNull { paymentKey(it) }
+                        store.seenPaymentKeys =
+                            (known + store.seenPaymentKeys).distinct().take(500).toSet()
+                        store.pendingPaymentSum = null
+                        store.pendingPaymentStartedAt = 0L
+                    }
+                }
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+                return@launch
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                // Проверка не удалась — заявка осталась, воркер догонит её сам.
+            }
+            uiState = uiState.copy(
+                paymentMessage = credited?.let { payment ->
+                    "Платёж на сумму ${payment.amount?.trim().orEmpty()} зачислен на баланс"
+                } ?: "Платёж пока не отражён в кабинете. Мы сообщим, когда он будет зачислен.",
+                paymentMessageSuccess = true,
+            )
+            PaymentCheckWorker.start(getApplication())
+        }
     }
 
     fun submitPromisedPayment(sum: String) {
@@ -1758,6 +1822,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             passwordChangeForm = null,
             passwordChangeMessage = null,
             paymentForm = null,
+            paymentGatewayUrl = null,
             paymentSuggestedSum = null,
             promisedInfo = null,
             paymentBusy = false,
@@ -2135,6 +2200,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // Сначала останавливаем фоновые проверки: иначе воркер может показать
         // уведомление сразу после выхода.
         VidikonSyncWorker.cancel(getApplication())
+        // Цепочка проверки зачисления тоже не нужна: заявки стираются ниже.
+        PaymentCheckWorker.cancel(getApplication())
         // Пароли удаляем раньше профилей: при обрыве процесса не должно
         // остаться legacy-пароля, из которого migrateLegacyProfile() создаст
         // профиль заново. PIN — последним, чтобы при сбое приложение осталось

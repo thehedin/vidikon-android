@@ -92,6 +92,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -661,6 +662,15 @@ fun VidikonApp(
                 ) {
                     CircularProgressIndicator()
                 }
+            }
+
+            // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
+            // ввод карты остаётся на HTTPS-странице шлюза.
+            state.paymentGatewayUrl?.let { url ->
+                PaymentGatewayScreen(
+                    url = url,
+                    onClose = { vm.paymentWindowClosed() },
+                )
             }
 
             if (appLocked && (securitySettings.enabled || securitySettings.corrupted)) {
@@ -2135,17 +2145,10 @@ fun HomeScreen(
                         message = state.paymentMessage,
                         messageSuccess = state.paymentMessageSuccess,
                         onSubmit = { sum, email ->
-                            vm.submitPayment(sum, email) { url ->
-                                openExternalUrl(context, url)
-                                // Форма уже создала платёжную сессию: закрываем её,
-                                // чтобы случайный повторный тап не создал вторую.
-                                // Только если пользователь не успел открыть другой
-                                // подэкран: поздний ответ не должен его закрывать.
-                                if (subScreen == HomeSubScreen.PAY) {
-                                    subScreen = null
-                                    vm.closePayment()
-                                }
-                            }
+                            // Шлюз открывается в нативном окне поверх экрана:
+                            // пользователь не покидает приложение, а возврат
+                            // шлюза на домен кабинета закрывает окно сам.
+                            vm.submitPayment(sum, email)
                         },
                         onRetry = { vm.openPaymentForm(state.paymentSuggestedSum) },
                     )
@@ -4204,4 +4207,132 @@ private fun SiteWebView(
             // update() не перезагружает страницу и флаг остался бы false.
         },
     )
+}
+
+private const val CABINET_HOST = "cabinet.vidikon.tv"
+
+/**
+ * Нативное окно оплаты: шлюз открывается внутри приложения, поэтому
+ * «вернуться в магазин» не выбрасывает пользователя в браузер. Ввод карты
+ * остаётся на HTTPS-странице шлюза — приложение ввод не читает.
+ *
+ * Навигация: https загружаем в окне (страницы 3-D Secure банков тоже нужны),
+ * возврат шлюза на домен кабинета закрывает окно и запускает проверку
+ * зачисления, прочие схемы (http, intent, javascript) не открываем.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun PaymentGatewayScreen(
+    url: String,
+    onClose: () -> Unit,
+) {
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    var progress by remember { mutableStateOf(0) }
+
+    BackHandler {
+        val view = webViewRef.value
+        if (view?.canGoBack() == true) view.goBack() else onClose()
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(colorResource(R.color.start_background))) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colorResource(R.color.vidikon_blue))
+                .statusBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+        ) {
+            TextButton(onClick = onClose) {
+                Text("Закрыть", color = Color.White)
+            }
+            Text(
+                "Оплата",
+                color = Color.White,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(64.dp))
+        }
+        if (progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    // Как и в форме поддержки: без локальных файлов, смешанного
+                    // http-контента, геолокации и посторонних окон.
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    settings.setGeolocationEnabled(false)
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            progress = newProgress
+                        }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        private fun handleNavigation(
+                            target: String?,
+                            mainFrame: Boolean,
+                        ): Boolean {
+                            if (target == null || !mainFrame) return false
+                            val uri = target.toUri()
+                            return when (uri.scheme?.lowercase()) {
+                                "https" -> {
+                                    if (uri.host?.equals(CABINET_HOST, ignoreCase = true) == true) {
+                                        // Возврат шлюза на кабинет: платёжная
+                                        // сессия завершена, окно больше не нужно.
+                                        onClose()
+                                        true
+                                    } else {
+                                        // Страницы банков 3-D Secure живут на
+                                        // чужих доменах: загружаем их в окне.
+                                        false
+                                    }
+                                }
+                                // http, intent:, javascript: и прочее — не
+                                // открываем ни в окне, ни снаружи.
+                                else -> true
+                            }
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean = handleNavigation(
+                            request?.url?.toString(),
+                            request?.isForMainFrame == true,
+                        )
+
+                        @Suppress("deprecation")
+                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
+                            handleNavigation(url, mainFrame = true)
+                    }
+                    webViewRef.value = this
+                    loadUrl(url)
+                }
+            },
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef.value?.destroy()
+            webViewRef.value = null
+        }
+    }
 }
