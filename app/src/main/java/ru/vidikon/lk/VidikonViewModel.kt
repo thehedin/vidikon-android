@@ -1336,7 +1336,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 paymentMessageSuccess = true,
             )
             PaymentCheckWorker.start(getApplication())
-        }
+        }.also { paymentJob = it }
     }
 
     fun submitPromisedPayment(sum: String) {
