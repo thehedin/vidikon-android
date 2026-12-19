@@ -14,6 +14,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -221,6 +222,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private var wipeJob: Job? = null
     /** Активная денежная операция: «Назад» не должен обнулять её busy. */
     private var paymentJob: Job? = null
+    /** Опрос зачисления, пока открыт экран результата оплаты. */
+    private var resultPollJob: Job? = null
+    /** Экран результата уже закрывали в этом процессе: не показывать его снова. */
+    private var resultDismissed = false
     /** Активная операция добровольной блокировки. */
     private var voluntaryJob: Job? = null
     private var tariffJob: Job? = null
@@ -1298,6 +1303,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         val store = NotificationStateStore(getApplication(), profileId)
         store.pendingPaymentSum = sum.trim()
         store.pendingPaymentStartedAt = System.currentTimeMillis()
+        // Новая заявка — экран результата снова можно показывать.
+        resultDismissed = false
     }
 
     /**
@@ -1310,24 +1317,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         checkPendingCredit()
     }
 
-    /** Итоговый экран закрыт — возвращаемся на вкладку «Баланс». */
-    fun dismissPaymentResult() {
-        uiState = uiState.copy(paymentResult = null)
-    }
-
-    /** Приложение вернулось на передний план: заявка могла ждать зачисления,
-     *  пока процесс был закрыт, — проверяем сразу и обновляем баланс. */
-    fun onAppResumed() {
-        // Окно оплаты открыто: проверку выполнит его закрытие.
-        if (uiState.paymentGatewayUrl != null) return
-        checkPendingCredit()
-    }
-
     /**
      * Проверка заявки на зачисление. При зачислении сразу тянет свежий
      * дашборд — вкладка «Баланс» не должна показывать старое до перезапуска.
      */
     private fun checkPendingCredit() {
+        // Без активной сессии проверять нечем: холодный старт сначала логинится.
+        if (uiState.token == null) return
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
         val startedAt = store.pendingPaymentStartedAt
@@ -1337,7 +1333,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             var credited: Payment? = null
             var balanceText: String? = null
             try {
-                val payments = readSession { repository.payments() }.items
+                val payments = readSession { repository.paymentHistory() }
                 synchronized(notificationStateLock) {
                     val match = matchPendingPayment(
                         payments = payments,
@@ -1383,8 +1379,168 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     balance = balanceText,
                 ),
             )
-            if (credited == null) PaymentCheckWorker.start(getApplication())
+            if (credited == null) {
+                // Пока экран результата открыт — проверяем каждые 10 секунд.
+                startCreditPolling(startedAt, profileId)
+            }
         }.also { paymentJob = it }
+    }
+
+    /**
+     * Опрос зачисления, пока открыт экран результата: платёж появился —
+     * экран живо превращается в «Выполнен» с обновлённым балансом.
+     * Экран закрыли — проверку останавливаем (см. dismissPaymentResult).
+     */
+    private fun startCreditPolling(startedAt: Long, profileId: String) {
+        resultPollJob?.cancel()
+        resultPollJob = sessionScope.launch {
+            val store = NotificationStateStore(getApplication(), profileId)
+            val profile = uiState.activeProfile
+            // Опрашиваем, пока открыто окно: закрытие экрана отменяет корутину.
+            while (isActive && uiState.paymentResult != null) {
+                delay(PAYMENT_POLL_INTERVAL_MS)
+                if (!isActive || uiState.paymentResult == null) break
+                try {
+                    val payments = readSession { repository.paymentHistory() }
+                    var credited: Payment? = null
+                    synchronized(notificationStateLock) {
+                        val match = matchPendingPayment(
+                            payments = payments,
+                            seenKeys = store.seenPaymentKeys,
+                            startedAt = startedAt,
+                        )
+                        if (match != null) {
+                            credited = match
+                            val known = payments.mapNotNull { paymentKey(it) }
+                            store.seenPaymentKeys =
+                                (known + store.seenPaymentKeys).distinct().take(500).toSet()
+                            store.pendingPaymentSum = null
+                            store.pendingPaymentStartedAt = 0L
+                        }
+                    }
+                    if (credited != null) {
+                        val dashboard = readSession { repository.dashboard() }
+                        val balanceText = listOfNotNull(
+                            dashboard.balance.balance,
+                            dashboard.balance.currency,
+                        ).filter { it.isNotBlank() }.joinToString(" ")
+                        uiState = uiState.copy(
+                            balance = dashboard.balance,
+                            accounts = dashboard.accounts,
+                            paymentResult = PaymentResult(
+                                credited = true,
+                                amount = credited?.amount?.trim().orEmpty(),
+                                balance = balanceText,
+                            ),
+                        )
+                        AppNotifications.showPaymentCredited(
+                            context = getApplication(),
+                            profileId = profileId,
+                            contract = profile?.contract ?: profileId,
+                            address = profile?.address,
+                            amount = parseMoney(credited?.amount) ?: 0.0,
+                        )
+                        break
+                    }
+                } catch (exception: SessionExpiredException) {
+                    loseSession("Сессия истекла. Войдите в кабинет снова.")
+                    break
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    // Одиночный сбой сети — следующий тик повторит.
+                }
+            }
+            resultPollJob = null
+        }
+    }
+
+    /** Итоговый экран закрыт — возвращаемся на вкладку «Баланс». */
+    fun dismissPaymentResult() {
+        resultDismissed = true
+        resultPollJob?.cancel()
+        resultPollJob = null
+        uiState = uiState.copy(paymentResult = null)
+        // Окно закрыто — фоновую проверку останавливаем: зачисление дойдёт
+        // до пользователя тихой проверкой при возвращении в приложение.
+        PaymentCheckWorker.cancel(getApplication())
+    }
+
+    /** Приложение вернулось на передний план: заявка могла ждать зачисления,
+     *  пока процесс был закрыт, — проверяем сразу и обновляем баланс. */
+    fun onAppResumed() {
+        // Окно оплаты открыто: проверку выполнит его закрытие.
+        if (uiState.paymentGatewayUrl != null) return
+        // Экран результата уже опрашивает зачисление сам.
+        if (resultPollJob?.isActive == true) return
+        if (resultDismissed) {
+            // Экран закрывали сами: тихая проверка без показа результата.
+            quietCreditCheck()
+            return
+        }
+        checkPendingCredit()
+    }
+
+    /**
+     * Тихая проверка после закрытого экрана результата: при зачислении
+     * обновляем баланс и показываем уведомление, экран не открываем заново.
+     */
+    private fun quietCreditCheck() {
+        val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
+        val store = NotificationStateStore(getApplication(), profileId)
+        val startedAt = store.pendingPaymentStartedAt
+        if (startedAt == 0L || uiState.token == null) return
+        sessionScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                if (now - startedAt >= PAYMENT_PENDING_TTL_MS) {
+                    // Срок истёк: шлюз, скорее всего, покинули без оплаты.
+                    synchronized(notificationStateLock) {
+                        store.pendingPaymentSum = null
+                        store.pendingPaymentStartedAt = 0L
+                    }
+                    return@launch
+                }
+                val payments = readSession { repository.paymentHistory() }
+                var credited: Payment? = null
+                synchronized(notificationStateLock) {
+                    val match = matchPendingPayment(
+                        payments = payments,
+                        seenKeys = store.seenPaymentKeys,
+                        startedAt = startedAt,
+                    )
+                    if (match != null) {
+                        credited = match
+                        val known = payments.mapNotNull { paymentKey(it) }
+                        store.seenPaymentKeys =
+                            (known + store.seenPaymentKeys).distinct().take(500).toSet()
+                        store.pendingPaymentSum = null
+                        store.pendingPaymentStartedAt = 0L
+                    }
+                }
+                if (credited != null) {
+                    val dashboard = readSession { repository.dashboard() }
+                    uiState = uiState.copy(
+                        balance = dashboard.balance,
+                        accounts = dashboard.accounts,
+                    )
+                    val profile = uiState.activeProfile
+                    AppNotifications.showPaymentCredited(
+                        context = getApplication(),
+                        profileId = profileId,
+                        contract = profile?.contract ?: profileId,
+                        address = profile?.address,
+                        amount = parseMoney(credited?.amount) ?: 0.0,
+                    )
+                }
+            } catch (exception: SessionExpiredException) {
+                // Тихая проверка не должна ронять сессию: воркер повторит.
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                // Одиночный сбой — не критично.
+            }
+        }
     }
 
     fun submitPromisedPayment(sum: String) {
@@ -2295,3 +2451,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         const val VK_REFRESH_MS = 15 * 60 * 1000L
     }
 }
+
+/** Интервал опроса зачисления, пока открыт экран результата оплаты. */
+private const val PAYMENT_POLL_INTERVAL_MS = 10_000L
+
+/** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
+private const val PAYMENT_PENDING_TTL_MS = 72L * 60 * 60 * 1000

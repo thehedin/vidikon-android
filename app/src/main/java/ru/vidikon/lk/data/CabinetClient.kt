@@ -472,6 +472,20 @@ class CabinetClient {
         return PaymentsResponse(items, promisedItems)
     }
 
+    /**
+     * Только история платежей — лёгкий запрос для частых проверок зачисления:
+     * полный payments() тянет ещё и историю обещанных платежей.
+     */
+    suspend fun paymentHistory(): List<Payment> {
+        val history = fetch(historyUrl("/api.php?r=payment/history", null, null))
+        if (looksLikeLogin(history)) throw SessionExpiredException()
+        ensureNotPasswordChange(history)
+        val items = parsePayments(history.html)
+        // Пустая история законна, но 200-страницу ошибки не прячем за «пусто».
+        if (items.isEmpty()) failOnErrorPage(history.html)
+        return items
+    }
+
     /** Загружает данные для нативной формы оплаты кабинета. */
     suspend fun paymentForm(): PaymentFormInfo {
         val page = fetch("/api.php?r=payment/pay")
