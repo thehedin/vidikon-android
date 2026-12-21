@@ -100,6 +100,25 @@ private fun defaultPeriod(): Pair<String, String> {
     return formatDate(calendar) to to
 }
 
+/**
+ * Сколько раз пробуем автоматический вход при старте/из уведомления.
+ * Сеть после долгого простоя может ответить с задержкой или разовым сбоем —
+ * один повтор с короткой паузой закрывает такой случай, не показывая логин.
+ */
+private const val AUTO_LOGIN_ATTEMPTS = 2
+private const val AUTO_LOGIN_RETRY_DELAY_MS = 1_200L
+
+/**
+ * Отказ, который повтор не исправит: неверные данные, капча или отсутствие
+ * места для профиля. Сетевой сбой/таймаут — transient, его повторяем.
+ */
+fun isDefinitiveLoginFailure(message: String?): Boolean {
+    val text = message.orEmpty().lowercase(Locale.ROOT)
+    return text.contains("неверный логин") ||
+        text.contains("капч") ||
+        text.contains("профилей")
+}
+
 /** Можно ли тихо войти по сохранённому профилю для тапа по уведомлению. */
 fun shouldStartNotificationLogin(
     token: String?,
@@ -311,7 +330,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 !uiState.loading &&
                 !uiState.profileBusy
             ) {
-                login(active.login, active.password, auto = true)
+                // Холодный старт по тапу из уведомления тоже должен быть тихим:
+                // пользователь ждёт вкладку, а не экран входа с ошибкой.
+                login(
+                    active.login,
+                    active.password,
+                    auto = true,
+                    silent = uiState.notificationOpenPending,
+                )
             }
         }
     }
@@ -387,6 +413,37 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
+     * Автовход после долгого простоя: разовый сетевой сбой или задержка ответа
+     * кабинета не должны выбрасывать пользователя на экран входа. Повторяем
+     * только transient-ошибки, сохраняя брендовый сплэш всё это время.
+     */
+    private suspend fun loginWithRetry(login: String, password: String, retry: Boolean): LoginResult {
+        if (!retry) return repository.login(login, password)
+        var lastFailure: LoginResult.Failure? = null
+        for (attempt in 0 until AUTO_LOGIN_ATTEMPTS) {
+            try {
+                when (val result = repository.login(login, password)) {
+                    is LoginResult.Success -> return result
+                    is LoginResult.PasswordChangeRequired -> return result
+                    is LoginResult.Failure -> {
+                        // Неверные данные/капча повтором не лечатся.
+                        if (isDefinitiveLoginFailure(result.message)) return result
+                        lastFailure = result
+                    }
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                lastFailure = LoginResult.Failure(
+                    exception.message ?: "Не удалось подключиться к кабинету",
+                )
+            }
+            if (attempt < AUTO_LOGIN_ATTEMPTS - 1) delay(AUTO_LOGIN_RETRY_DELAY_MS)
+        }
+        return lastFailure ?: LoginResult.Failure("Не удалось подключиться к кабинету")
+    }
+
+    /**
      * Вход с экрана логина: после успеха профиль сохраняется или обновляется.
      * [silent] используется при тапе по уведомлению: ошибки входа не показываются,
      * пользователь видит брендовый сплэш и затем запрошенную вкладку.
@@ -417,7 +474,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 profileMessage = null,
             )
             try {
-                when (val result = repository.login(login, password)) {
+                when (val result = loginWithRetry(login, password, retry = auto)) {
                     is LoginResult.Success -> {
                         val saved = withContext(Dispatchers.IO) {
                             saveProfileAfterLogin(login, password)

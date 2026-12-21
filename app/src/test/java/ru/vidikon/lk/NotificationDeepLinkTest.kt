@@ -36,6 +36,15 @@ class NotificationDeepLinkTest {
     }
 
     @Test
+    fun retriesTransientLoginFailuresButNotBadCredentials() {
+        assertTrue(isDefinitiveLoginFailure("Неверный логин или пароль"))
+        assertTrue(isDefinitiveLoginFailure("Кабинет запросил капчу — откройте сайт в браузере"))
+        assertFalse(isDefinitiveLoginFailure("Не удалось получить CSRF-токен кабинета"))
+        assertFalse(isDefinitiveLoginFailure("timeout"))
+        assertFalse(isDefinitiveLoginFailure(null))
+    }
+
+    @Test
     fun waitsForExistingSessionAndOperations() {
         assertFalse(
             shouldStartNotificationLogin(
