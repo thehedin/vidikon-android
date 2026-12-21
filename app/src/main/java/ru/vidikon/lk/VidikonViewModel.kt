@@ -100,6 +100,23 @@ private fun defaultPeriod(): Pair<String, String> {
     return formatDate(calendar) to to
 }
 
+/** Можно ли тихо войти по сохранённому профилю для тапа по уведомлению. */
+fun shouldStartNotificationLogin(
+    token: String?,
+    alreadyAttempted: Boolean,
+    pendingToken: String?,
+    loading: Boolean,
+    profileBusy: Boolean,
+    profilesLoaded: Boolean,
+    hasActiveProfile: Boolean,
+): Boolean = token == null &&
+    !alreadyAttempted &&
+    pendingToken == null &&
+    !loading &&
+    !profileBusy &&
+    profilesLoaded &&
+    hasActiveProfile
+
 data class UiState(
     val loading: Boolean = false,
     val message: String? = null,
@@ -198,6 +215,8 @@ data class UiState(
      * и стёр бы только что сохранённый профиль.
      */
     val wipePending: Boolean = false,
+    /** Тап по уведомлению ещё не применён: ждём сессию и не показываем ошибки входа. */
+    val notificationOpenPending: Boolean = false,
 ) {
     val activeProfile: Profile?
         get() = savedProfiles.firstOrNull { it.id == activeProfileId }
@@ -244,6 +263,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     @Volatile
     private var initialized = false
+    /** Одна тихая попытка входа на каждый тап по уведомлению. */
+    private var notificationLoginAttempted = false
 
     var uiState by mutableStateOf(UiState())
         private set
@@ -295,6 +316,42 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Тап по уведомлению: держим deep-link, пока не подтвердится сессия. */
+    fun beginNotificationOpen() {
+        notificationLoginAttempted = false
+        uiState = uiState.copy(notificationOpenPending = true, message = null)
+    }
+
+    /**
+     * Тихий автологин из уведомления. Одна попытка на тап: сетевой сбой не должен
+     * превращаться в бесконечный цикл, а потеря сессии (loseSession) разрешает
+     * следующую попытку, когда deep-link ещё не применён.
+     */
+    fun loginForNotification() {
+        val current = uiState
+        if (!shouldStartNotificationLogin(
+                token = current.token,
+                alreadyAttempted = notificationLoginAttempted,
+                pendingToken = current.pendingToken,
+                loading = current.loading,
+                profileBusy = current.profileBusy,
+                profilesLoaded = current.profilesLoaded,
+                hasActiveProfile = current.activeProfile != null,
+            )
+        ) {
+            return
+        }
+        val active = current.activeProfile ?: return
+        notificationLoginAttempted = true
+        login(active.login, active.password, auto = true, silent = true)
+    }
+
+    /** Deep-link применён: больше не держим запрос и не глушим ошибки. */
+    fun consumeNotificationOpen() {
+        notificationLoginAttempted = false
+        uiState = uiState.copy(notificationOpenPending = false)
+    }
+
     /** Результат холодного старта: прочитанные профили либо неснятый маркер wipe. */
     private data class StartupState(val profiles: ProfileState?, val wipeRecovered: Boolean = false)
 
@@ -329,8 +386,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         return profileStore.state()
     }
 
-    /** Вход с экрана логина: после успеха профиль сохраняется или обновляется. */
-    fun login(login: String, password: String, auto: Boolean = false) {
+    /**
+     * Вход с экрана логина: после успеха профиль сохраняется или обновляется.
+     * [silent] используется при тапе по уведомлению: ошибки входа не показываются,
+     * пользователь видит брендовый сплэш и затем запрошенную вкладку.
+     */
+    fun login(login: String, password: String, auto: Boolean = false, silent: Boolean = false) {
         // Повторный тап не должен стартовать второй вход параллельно с первым
         // или со сменой профиля: перезапуск scope отменил бы чужую операцию.
         if (uiState.loading || uiState.profileBusy) return
@@ -338,8 +399,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             // Незавершённый выход: новый профиль сохранился бы поверх очистки
             // и исчез при следующем старте.
             uiState = uiState.copy(
-                message = "Данные ещё удаляются. Дождитесь окончания удаления " +
-                    "или перезапустите приложение.",
+                message = if (silent) null else (
+                    "Данные ещё удаляются. Дождитесь окончания удаления " +
+                        "или перезапустите приложение."
+                    ),
             )
             return
         }
@@ -369,7 +432,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             uiState = uiState.copy(
                                 loading = false,
                                 autoLoggingIn = false,
-                                message = if (limit) {
+                                message = if (silent) null else if (limit) {
                                     "Можно сохранить не больше " +
                                         "${ProfileRules.MAX_PROFILES} профилей. Вход не выполнен."
                                 } else {
@@ -388,13 +451,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         sessionPassword = password,
                         pendingToken = result.pendingToken,
                         passwordChangeForm = result.form,
-                        message = result.form?.requirements,
+                        message = if (silent) null else result.form?.requirements,
                     )
 
                     is LoginResult.Failure -> uiState = uiState.copy(
                         loading = false,
                         autoLoggingIn = false,
-                        message = result.message,
+                        message = if (silent) null else result.message,
                     )
                 }
             } catch (exception: CancellationException) {
@@ -405,7 +468,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 uiState = uiState.copy(
                     loading = false,
                     autoLoggingIn = false,
-                    message = exception.message ?: "Не удалось подключиться к кабинету",
+                    message = if (silent) null else (
+                        exception.message ?: "Не удалось подключиться к кабинету"
+                        ),
                 )
             }
         }
@@ -1475,6 +1540,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     /** Приложение вернулось на передний план: заявка могла ждать зачисления,
      *  пока процесс был закрыт, — проверяем сразу и обновляем баланс. */
     fun onAppResumed() {
+        // Тап по уведомлению: сначала восстанавливаем сессию и открываем
+        // запрошенную вкладку — проверка заявки на оплату может вызвать
+        // потерю сессии и перезаписать навигацию.
+        if (uiState.notificationOpenPending) return
         // Окно оплаты открыто: проверку выполнит его закрытие.
         if (uiState.paymentGatewayUrl != null) return
         // Экран результата уже опрашивает зачисление сам.
@@ -1597,10 +1666,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     // ---- Профили ---------------------------------------------------------
 
     /** Переключение на сохранённый профиль. Ошибка оставляет текущую сессию. */
-    fun switchProfile(id: String): Boolean {
+    fun switchProfile(id: String, silent: Boolean = false): Boolean {
         if (uiState.profileBusy) return false
         if (isSessionBusy()) {
-            uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
+            if (!silent) {
+                uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
+            }
             return false
         }
         // Чтение зашифрованного хранилища — только в фоне, не на главном потоке.
@@ -1610,7 +1681,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
-                    profileMessage = "Не удалось прочитать сохранённые профили",
+                    profileMessage = if (silent) null else "Не удалось прочитать сохранённые профили",
                 )
                 return@launch
             }
@@ -1623,7 +1694,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 uiState = uiState.copy(profileBusy = false)
                 return@launch
             }
-            startProfileSession(target)
+            startProfileSession(target, silent = silent)
         }
         return true
     }
@@ -1761,7 +1832,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun startProfileSession(target: Profile) {
+    private fun startProfileSession(target: Profile, silent: Boolean = false) {
         // Текущая сессия остаётся живой, пока новый профиль не подтверждён:
         // при отказе от смены пароля вернёмся в неё.
         val backup = captureSessionBackup()
@@ -1794,11 +1865,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     openForcedPasswordChange(target, start, backup)
                 is SessionStart.Failed -> uiState = uiState.copy(
                     profileBusy = false,
-                    profileMessage = start.message,
+                    profileMessage = if (silent) null else start.message,
                 )
                 is SessionStart.Crashed -> uiState = uiState.copy(
                     profileBusy = false,
-                    profileMessage = start.message,
+                    profileMessage = if (silent) null else start.message,
                 )
             }
         }
@@ -2313,11 +2384,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // ниже отменяет ТЕКУЩУЮ корутину (она принадлежит sessionScope), и всё,
         // что идёт после него, выполнено не будет.
         val saved = withContext(Dispatchers.IO) { profileStore.state() }
+        // При тапе по уведомлению потеря сессии не должна показывать ошибку:
+        // deep-link ещё жив, тихий автологин повторит вход из сохранённого профиля.
+        val silent = uiState.notificationOpenPending
+        if (silent) notificationLoginAttempted = false
         uiState = UiState(
-            message = message,
+            message = if (silent) null else message,
             savedProfiles = saved.profiles,
             activeProfileId = saved.activeId,
             profilesLoaded = true,
+            notificationOpenPending = silent,
         )
         sessionBackup?.repository?.logout()
         sessionBackup = null

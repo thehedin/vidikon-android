@@ -23,6 +23,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
@@ -288,6 +289,9 @@ private fun requestBatteryExemptionOnce(context: Context, store: NotificationSta
 enum class HomeTab { Balance, Payments, Services, Notifications, Support, Security }
 
 class MainActivity : FragmentActivity() {
+    /** Та же модель, что и в VidikonApp: deep-link должен видеть её состояние. */
+    private val vm: VidikonViewModel by viewModels()
+
     /** Вкладка, открытая из уведомления; меняется и при повторном onNewIntent. */
     private val requestedTab = mutableStateOf(HomeTab.Balance)
 
@@ -311,11 +315,7 @@ class MainActivity : FragmentActivity() {
         if (savedInstanceState == null) {
             // Обрабатываем launch-intent только при первом создании: иначе
             // поворот экрана снова применил бы старую навигацию из уведомления.
-            requestedTab.value = AppNotifications.tabFromExtra(
-                intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB),
-            )
-            requestedProfileId.value =
-                intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+            applyNotificationIntent(intent)
         } else {
             requestedTabVersion.intValue = savedInstanceState.getInt(KEY_TAB_VERSION, 0)
             profileRequestVersion.intValue = savedInstanceState.getInt(KEY_PROFILE_VERSION, 0)
@@ -325,6 +325,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             MaterialTheme(colorScheme = VidikonColorScheme) {
                 VidikonApp(
+                    vm = vm,
                     initialTab = requestedTab.value,
                     tabRequestVersion = requestedTabVersion.intValue,
                     requestedProfileId = requestedProfileId.value,
@@ -349,10 +350,8 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        requestedTab.value =
-            AppNotifications.tabFromExtra(intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB))
+        applyNotificationIntent(intent)
         requestedTabVersion.intValue += 1
-        requestedProfileId.value = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
         profileRequestVersion.intValue += 1
     }
 
@@ -362,6 +361,15 @@ class MainActivity : FragmentActivity() {
         outState.putString(KEY_REQUESTED_TAB, requestedTab.value.name)
         outState.putString(KEY_REQUESTED_PROFILE, requestedProfileId.value)
         outState.putInt(KEY_PROFILE_VERSION, profileRequestVersion.intValue)
+    }
+
+    /** Уведомление всегда несёт extra с вкладкой — помечаем deep-link тихим входом. */
+    private fun applyNotificationIntent(intent: Intent) {
+        requestedTab.value = AppNotifications.tabFromExtra(
+            intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB),
+        )
+        requestedProfileId.value = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+        vm.beginNotificationOpen()
     }
 
     private fun restoreTab(name: String?): HomeTab =
@@ -518,8 +526,13 @@ fun VidikonApp(
             // Сессия завершилась: запрос вкладки из уведомления больше не
             // актуален. При холодном старте он не проходит через эффект
             // HomeScreen, и без сброса после выхода и повторного входа
-            // открывалась бы старая вкладка.
-            if (previousToken.value != null && token == null) onTabRequestConsumed()
+            // открывалась бы старая вкладка. При deep-link из уведомления
+            // ждём тихий автологин и применяем вкладку только после токена.
+            if (previousToken.value != null && token == null &&
+                !state.notificationOpenPending
+            ) {
+                onTabRequestConsumed()
+            }
             // Настройки уведомлений стираются при выходе; читаем их заново
             // при любой смене сессии, иначе после повторного входа экран
             // показывал бы переключатели прошлого абонента.
@@ -540,6 +553,24 @@ fun VidikonApp(
 
     LaunchedEffect(Unit) {
         vm.initialize()
+    }
+
+    // Тап по уведомлению: если сессии нет, восстанавливаем её тихо из
+    // сохранённого профиля. Вкладку применит HomeScreen только после токена.
+    LaunchedEffect(
+        tabRequestVersion,
+        appLocked,
+        state.token,
+        state.pendingToken,
+        state.profilesLoaded,
+        state.loading,
+        state.profileBusy,
+        state.notificationOpenPending,
+    ) {
+        if (!state.notificationOpenPending || appLocked) return@LaunchedEffect
+        if (state.pendingToken != null || !state.profilesLoaded) return@LaunchedEffect
+        if (state.loading || state.profileBusy) return@LaunchedEffect
+        if (state.token == null) vm.loginForNotification()
     }
 
     // Переход из уведомления к нужному абоненту. Пока приложение за замком
@@ -572,8 +603,9 @@ fun VidikonApp(
             return@LaunchedEffect
         }
         // Помечаем обработанным только после того, как переключение принято;
-        // иначе неудачный старт «съел» бы deep-link.
-        if (vm.switchProfile(id)) onProfileRequestHandled()
+        // иначе неудачный старт «съел» бы deep-link. Ошибки смены абонента
+        // из уведомления не показываем — пользователь ждёт нужную вкладку.
+        if (vm.switchProfile(id, silent = true)) onProfileRequestHandled()
     }
 
     Scaffold(
@@ -1614,14 +1646,27 @@ fun HomeScreen(
     // При первом показе вкладка уже равна initialTab; эффект нужен только
     // для новых запросов, иначе поворот сбрасывал бы навигацию.
     val handledTabVersion = rememberSaveable { mutableIntStateOf(tabRequestVersion) }
-    LaunchedEffect(tabRequestVersion) {
-        if (handledTabVersion.intValue == tabRequestVersion) return@LaunchedEffect
+    LaunchedEffect(
+        tabRequestVersion,
+        state.token,
+        state.pendingToken,
+        state.notificationOpenPending,
+    ) {
+        // Холодный старт: версия уже «обработана», но deep-link ещё держится —
+        // применяем вкладку сразу после подтверждения сессии.
+        val versionChanged = handledTabVersion.intValue != tabRequestVersion
+        val pendingOpen = state.notificationOpenPending
+        if (!versionChanged && !pendingOpen) return@LaunchedEffect
+        // Из уведомления вкладку запросили до подтверждения сессии. Ждём токен,
+        // иначе автологин/смена пароля перезаписали бы deep-link на «Баланс».
+        if (state.token == null || state.pendingToken != null) return@LaunchedEffect
         handledTabVersion.intValue = tabRequestVersion
         tab = initialTab
         subScreen = null
         profilePanelOpen = false
         // Запрос из уведомления применён: сбрасываем его, чтобы после выхода
         // и повторного входа (без смерти процесса) не открывалась старая вкладка.
+        vm.consumeNotificationOpen()
         onTabRequestConsumed()
     }
 
