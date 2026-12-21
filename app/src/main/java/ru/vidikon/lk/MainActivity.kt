@@ -363,11 +363,16 @@ class MainActivity : FragmentActivity() {
         outState.putInt(KEY_PROFILE_VERSION, profileRequestVersion.intValue)
     }
 
-    /** Уведомление всегда несёт extra с вкладкой — помечаем deep-link тихим входом. */
+    /**
+     * Deep-link помечаем только для тапа по уведомлению: launch-intent с
+     * лаунчера extra не несёт. Иначе обычное открытие после долгого простоя
+     * держит notificationOpenPending, гасит ошибки и блокирует onAppResumed —
+     * неудачный автовход показывал экран входа без объяснения причины.
+     */
     private fun applyNotificationIntent(intent: Intent) {
-        requestedTab.value = AppNotifications.tabFromExtra(
-            intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB),
-        )
+        val tabExtra = intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB)
+            ?: return // обычный запуск с лаунчера — не deep-link
+        requestedTab.value = AppNotifications.tabFromExtra(tabExtra)
         requestedProfileId.value = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
         vm.beginNotificationOpen()
     }
