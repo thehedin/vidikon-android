@@ -12,8 +12,8 @@ class PaymentParsersTest {
     fun parsesPaymentForm() {
         val form = parsePaymentForm(TestFixtures.read("payment_pay_live.html"))
         assertNotNull(form)
-        assertEquals("100002", form!!.agreement)
-        assertEquals("11001", form.agrmid)
+        assertEquals("000000", form!!.agreement)
+        assertEquals("90001", form.agrmid)
         assertEquals(10.0, form.minAmount)
         assertNotNull(form.csrf)
     }
@@ -22,8 +22,8 @@ class PaymentParsersTest {
     fun parsesPromisedPaymentInfo() {
         val info = parsePromisedInfo(TestFixtures.read("payment_promised_step1.html"))
         assertNotNull(info)
-        assertEquals("100002", info!!.agreement)
-        assertEquals("11001", info.agrmid)
+        assertEquals("000000", info!!.agreement)
+        assertEquals("90001", info.agrmid)
         assertEquals("25 ноября 2026", info.validUntil)
         assertEquals("1,00", info.minAmount)
         assertEquals("150,00", info.maxAmount)
@@ -45,7 +45,7 @@ class PaymentParsersTest {
     fun parsesFilteredHistory() {
         val items = parsePayments(TestFixtures.read("payment_history_filtered.html"))
         assertEquals(4, items.size)
-        assertTrue(items.all { it.contract == "100002" })
+        assertTrue(items.all { it.contract == "000000" })
     }
 
     @Test
@@ -68,7 +68,7 @@ class PaymentParsersTest {
             <div class="alert alert-error">Минимальная сумма платежа — 10 руб.</div>
             <form action="/api.php?r=payment/paymaster">
               <input id="params_2_sum" name="params[2][sum]" value="5">
-              <input id="params_2_agrmid" name="params[2][agrmid]" value="11001">
+              <input id="params_2_agrmid" name="params[2][agrmid]" value="90001">
             </form>
             </body></html>
         """.trimIndent()

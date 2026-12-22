@@ -12,8 +12,8 @@ class TariffChangeParserTest {
     fun parsesTariffChangeAccounts() {
         val accounts = client.parseTariffChangeAccounts(TestFixtures.read("tariff_step1.html"))
         assertEquals(1, accounts.size)
-        assertEquals("62001", accounts[0].vgid)
-        assertEquals("v_10.0.0.2:1", accounts[0].account)
+        assertEquals("91001", accounts[0].vgid)
+        assertEquals("demo-account-2", accounts[0].account)
         assertEquals("Интернет-100", accounts[0].currentTariff)
         assertEquals("500,00 руб.", accounts[0].fee)
     }
@@ -33,9 +33,9 @@ class TariffChangeParserTest {
     @Test
     fun parsesTariffChangeInfo() {
         val info = client.parseTariffChangeInfo(TestFixtures.read("tariff_step3.html"))
-        assertEquals("62001", info!!.vgid)
+        assertEquals("91001", info!!.vgid)
         assertEquals("722", info.tarid)
-        assertEquals("v_10.0.0.2:1", info.account)
+        assertEquals("demo-account-2", info.account)
         assertEquals("Интернет-700", info.tariff)
         assertEquals("2027-01-01", info.defaultDate)
     }

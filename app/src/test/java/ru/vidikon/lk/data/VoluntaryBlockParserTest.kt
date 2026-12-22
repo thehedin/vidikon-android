@@ -11,10 +11,10 @@ class VoluntaryBlockParserTest {
     fun parsesVoluntaryBlockForm() {
         val form = parseVoluntaryBlockForm(TestFixtures.read("voluntary_block_step1.html"))
         assertNotNull(form)
-        assertEquals("100001", form!!.agreement)
-        assertEquals("11003", form.agrmid)
-        assertEquals("v_10.0.0.1:1", form.account)
-        assertEquals("22001", form.vgid)
+        assertEquals("000001", form!!.agreement)
+        assertEquals("90003", form.agrmid)
+        assertEquals("demo-account-1", form.account)
+        assertEquals("92001", form.vgid)
         assertEquals("2", form.available)
         assertTrue(form.period.orEmpty().contains("7"))
         assertEquals("25.11.2026", form.startDate)
@@ -26,14 +26,14 @@ class VoluntaryBlockParserTest {
     fun parsesVoluntaryBlockPreview() {
         val preview = parseVoluntaryBlockPreview(TestFixtures.read("voluntary_post_invalid_date.html"))
         assertNotNull(preview)
-        assertEquals("100001", preview!!.agreement)
-        assertEquals("v_10.0.0.1:1", preview.account)
+        assertEquals("000001", preview!!.agreement)
+        assertEquals("demo-account-1", preview.account)
         assertEquals("01.01.2020", preview.from)
         assertEquals("08.01.2020", preview.to)
         assertEquals("7", preview.duration)
         assertEquals("2", preview.done)
-        assertEquals("22001", preview.vgid)
-        assertEquals("11003", preview.agrmid)
+        assertEquals("92001", preview.vgid)
+        assertEquals("90003", preview.agrmid)
         assertNotNull(preview.csrf)
     }
 
