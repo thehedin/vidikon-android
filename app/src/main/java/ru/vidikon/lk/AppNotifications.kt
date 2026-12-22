@@ -127,10 +127,12 @@ object AppNotifications {
         profileId: String,
         contract: String?,
         address: String?,
-        amount: Double,
+        amount: Double?,
     ): Boolean {
         val body = listOfNotNull(
-            "Платёж на сумму ${formatRubles(amount)} зачислен на баланс",
+            // Сумму может не быть в тексте истории: не показываем «0 рублей».
+            amount?.let { "Платёж на сумму ${formatRubles(it)} зачислен на баланс" }
+                ?: "Платёж зачислен на баланс",
             profileLine(contract, address),
         ).joinToString("\n")
         return show(
