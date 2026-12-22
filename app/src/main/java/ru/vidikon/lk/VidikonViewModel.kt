@@ -2718,6 +2718,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         VidikonSyncWorker.cancel(getApplication())
         // Цепочка проверки зачисления тоже не нужна: заявки стираются ниже.
         PaymentCheckWorker.cancel(getApplication())
+        // Скрытый WebView капчи живёт весь процесс: после полного выхода
+        // освобождаем и его.
+        viewModelScope.launch { CaptchaTokenProvider.release() }
         // Пароли удаляем раньше профилей: при обрыве процесса не должно
         // остаться legacy-пароля, из которого migrateLegacyProfile() создаст
         // профиль заново. PIN — последним, чтобы при сбое приложение осталось

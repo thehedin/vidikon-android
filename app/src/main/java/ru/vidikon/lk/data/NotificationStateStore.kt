@@ -184,27 +184,37 @@ class NotificationStateStore(
 
     /**
      * Переносит старое состояние в ключи профиля (см. [legacyMigrationPlan]).
+     * Однократно на процесс: параллельные store разных абонентов иначе
+     * утащили бы легаси-состояние каждый к себе.
      */
     @Suppress("UNCHECKED_CAST") // строковые наборы записываются тем же типом, что прочитаны
     private fun migrateLegacyState() {
         val id = profileId ?: return
-        val plan = legacyMigrationPlan(prefs.all, id, LEGACY_GLOBAL_KEYS) ?: return
-        prefs.edit {
-            plan.writes.forEach { (key, value) ->
-                when (value) {
-                    is String -> putString(key, value)
-                    is Set<*> -> putStringSet(key, value as Set<String>)
-                    is Int -> putInt(key, value)
-                    is Long -> putLong(key, value)
-                    is Boolean -> putBoolean(key, value)
-                    else -> Unit
+        synchronized(migrationLock) {
+            if (migrationDone) return
+            migrationDone = true
+            val plan = legacyMigrationPlan(prefs.all, id, LEGACY_GLOBAL_KEYS) ?: return
+            prefs.edit {
+                plan.writes.forEach { (key, value) ->
+                    when (value) {
+                        is String -> putString(key, value)
+                        is Set<*> -> putStringSet(key, value as Set<String>)
+                        is Int -> putInt(key, value)
+                        is Long -> putLong(key, value)
+                        is Boolean -> putBoolean(key, value)
+                        else -> Unit
+                    }
                 }
+                plan.removals.forEach { remove(it) }
             }
-            plan.removals.forEach { remove(it) }
         }
     }
 
     companion object {
+        /** Легаси-миграция выполняется один раз на процесс. */
+        private val migrationLock = Any()
+        private var migrationDone = false
+
         private const val FILE_NAME = "vidikon_notification_state"
         private const val KEY_POST = "last_post"
         const val KEY_POST_ID = "last_post_id"

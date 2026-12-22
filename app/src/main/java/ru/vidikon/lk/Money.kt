@@ -1,7 +1,5 @@
 package ru.vidikon.lk
 
-import java.util.Locale
-
 /**
  * Разбор денежных строк из кабинета: «1 234,56 руб.», «600,00 руб.», «150.00».
  * Разделитель тысяч (пробел или точка при наличии запятой) отбрасывается.
@@ -92,12 +90,14 @@ internal fun pluralRubles(value: Double): String {
  * («двенадцать целых пятьдесят сотых рубля»), поэтому правило «12,50 рублей» неверно.
  */
 internal fun formatRubles(value: Double): String {
-    val rounded = Math.round(value * 100) / 100.0
-    val isWhole = rounded % 1.0 == 0.0
+    // BigDecimal, а не double: 1.005 * 100 = 100.49999..., и копейка терялась.
+    val rounded = java.math.BigDecimal.valueOf(value)
+        .setScale(2, java.math.RoundingMode.HALF_UP)
+    val isWhole = rounded.stripTrailingZeros().scale() <= 0
     val number = if (isWhole) {
-        rounded.toLong().toString()
+        rounded.toBigInteger().toString()
     } else {
-        String.format(Locale.ROOT, "%.2f", rounded).replace('.', ',')
+        rounded.toPlainString().replace('.', ',')
     }
-    return "$number ${if (isWhole) pluralRubles(rounded) else "рубля"}"
+    return "$number ${if (isWhole) pluralRubles(rounded.toDouble()) else "рубля"}"
 }

@@ -23,8 +23,13 @@ import ru.vidikon.lk.data.ProfileStore
 import ru.vidikon.lk.data.VidikonRepository
 import ru.vidikon.lk.data.VkPost
 import java.util.Calendar
+import java.util.TimeZone
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+/** Календарь кабинета: даты платежей и списаний московские, а не по поясу устройства. */
+internal fun cabinetCalendar(): Calendar =
+    Calendar.getInstance(TimeZone.getTimeZone("Europe/Moscow"))
 
 /**
  * Раз в час входит в кабинет сохранёнными данными и сравнивает
@@ -150,7 +155,7 @@ class VidikonSyncWorker(
     ) {
         val state = NotificationStateStore(applicationContext, profileId)
         val now = System.currentTimeMillis()
-        val calendar = Calendar.getInstance()
+        val calendar = cabinetCalendar()
         val currentMonthKey = String.format(
             Locale.ROOT,
             "%04d-%02d",
@@ -185,7 +190,7 @@ class VidikonSyncWorker(
 
         val repository = VidikonRepository()
         try {
-            when (repository.login(login, password)) {
+            when (val result = repository.login(login, password)) {
                 is LoginResult.Success -> {
                     val dashboard = if (runBalance) attemptOrNull { repository.dashboard() } else null
                     if (dashboard != null && profileId != LEGACY_PROFILE_ID) {
@@ -257,9 +262,18 @@ class VidikonSyncWorker(
                     }
                 }
 
-                is LoginResult.Failure,
-                is LoginResult.PasswordChangeRequired,
-                -> Unit
+                is LoginResult.Failure -> {
+                    // Заведомо неверные данные частый повтор не исправит:
+                    // откладываем следующую попытку на общий интервал.
+                    if (isDefinitiveLoginFailure(result.message)) {
+                        publish { postponeChecks(state, runPayments, runBalance) }
+                    }
+                }
+
+                is LoginResult.PasswordChangeRequired -> {
+                    // Пока пароль не сменили, повтор входа бессмыслен.
+                    publish { postponeChecks(state, runPayments, runBalance) }
+                }
             }
         } catch (exception: CancellationException) {
             // Система отменила работу (например, при выходе из приложения):
@@ -268,6 +282,16 @@ class VidikonSyncWorker(
         } catch (exception: Exception) {
             // Сеть/кабинет временно недоступны — следующий цикл попробует сам.
         }
+    }
+
+    /**
+     * Откладывает следующую проверку абонента на общий интервал: повторять
+     * вход с заведомо неверным паролем каждый час бессмысленно.
+     */
+    private fun postponeChecks(state: NotificationStateStore, payments: Boolean, balance: Boolean) {
+        val now = System.currentTimeMillis()
+        if (payments) state.lastPaymentCheckAt = now
+        if (balance) state.lastBalanceCheckAt = now
     }
 
     /** Есть ли хоть один абонент, для которого имеют смысл новости ВК. */
@@ -378,7 +402,7 @@ class VidikonSyncWorker(
         // Если список услуг не загрузился (сбой дополнительного запроса кабинета),
         // не считаем, что баланс в порядке, и не ставим паузу до следующего месяца.
         if (dashboard.accounts.isEmpty()) return
-        val calendar = Calendar.getInstance()
+        val calendar = cabinetCalendar()
         val monthKey = String.format(
             Locale.ROOT,
             "%04d-%02d",

@@ -42,6 +42,20 @@ class CaptchaTokenProvider(context: Context) {
         private var pageReady = false
 
         private val mutex = Mutex()
+
+        /**
+         * Уничтожает скрытый WebView (полный выход/сброс данных). Под тем же
+         * mutex, что и выпуск токена: destroy во время работы уронил бы её.
+         */
+        suspend fun release() {
+            mutex.withLock {
+                withContext(Dispatchers.Main) {
+                    webView?.destroy()
+                    webView = null
+                    pageReady = false
+                }
+            }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -85,7 +99,16 @@ class CaptchaTokenProvider(context: Context) {
         suspendCancellableCoroutine { continuation ->
             view.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
+                    view.webViewClient = WebViewClient()
                     if (continuation.isActive) continuation.resume(Unit)
+                }
+            }
+            // Отмена не должна держать continuation в WebViewClient до конца
+            // загрузки: останавливаем её и отвязываем клиент.
+            continuation.invokeOnCancellation {
+                view.post {
+                    view.stopLoading()
+                    view.webViewClient = WebViewClient()
                 }
             }
             view.loadUrl(PAGE_URL)

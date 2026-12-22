@@ -239,7 +239,7 @@ internal fun matchPendingPayment(
     startedAt: Long,
     expectedSum: String? = null,
 ): Payment? {
-    val calendar = Calendar.getInstance()
+    val calendar = cabinetCalendar()
     calendar.timeInMillis = startedAt
     val attemptDay = calendar.get(Calendar.YEAR) * 10_000 +
         (calendar.get(Calendar.MONTH) + 1) * 100 +

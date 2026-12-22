@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import ru.vidikon.lk.data.Payment
 import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * Сопоставление истории кабинета с заявкой на оплату: первый новый платёж,
@@ -21,7 +22,9 @@ class PendingPaymentMatchTest {
     ) = Payment(date = date, amount = amount, status = status, paymentId = paymentId)
 
     /** Заявка отправлена 15 декабря 2026 в 10:00 — сравнение идёт по дням. */
-    private val startedAt: Long = Calendar.getInstance().apply {
+    private val startedAt: Long = Calendar.getInstance(
+        TimeZone.getTimeZone("Europe/Moscow"),
+    ).apply {
         set(2026, Calendar.DECEMBER, 15, 10, 0, 0)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
