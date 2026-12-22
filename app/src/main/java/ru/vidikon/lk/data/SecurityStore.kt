@@ -179,9 +179,9 @@ class SecurityStore(context: Context) {
         val salt = store.getString(KEY_SALT, null)
         val stored = store.getString(KEY_HASH, null)
         if (salt == null || stored == null) {
-            // PIN выключен — запирать нечего. Но если флаг включён, а соли/хеша
-            // нет, это повреждение: пропускать без PIN нельзя.
-            return !store.getBoolean(KEY_ENABLED, false)
+            // Нет записи PIN — подтверждать нечего. Возвращать true при
+            // выключенном PIN нельзя: проверка стала бы бесплатной.
+            return false
         }
         val algorithm = store.getString(KEY_KDF, null) ?: DEFAULT_KDF
         val actual = hashPin(pin, decode(salt), algorithm) ?: return false

@@ -323,20 +323,33 @@ class VidikonSyncWorker(
         }
     }
 
-    /** Запасной путь для ответа ВК без id: сравниваем ключ «id|дата». */
+    /**
+     * Запасной путь для ответа ВК без id: сравниваем ключ «id|дата».
+     * Показываем дайджест всех новых записей: раньше в уведомлении был
+     * только самый свежий пост, а помечались увиденными все, и остальные
+     * новые записи терялись навсегда.
+     */
     private fun checkPostByKey(state: NotificationStateStore, posts: List<VkPost>) {
-        val post = posts.maxByOrNull { postDateOrder(it.date) } ?: return
-        val key = postKey(post) ?: return
-        val previous = state.lastPostKey
-        // Запись с номером уже учтена сравнением по id: не показываем её
-        // повторно только потому, что запасной ключ отстал.
-        val seenById = post.id != null && state.lastPostId != 0 && post.id!! <= state.lastPostId
-        if (seenById || previous == null || previous == key) {
+        val previousKey = state.lastPostKey
+        if (previousKey == null) {
+            // Первый запуск или очистка: текущую ленту считаем увиденной.
             markPostsSeen(state, posts)
             return
         }
-        val text = post.text.trim().takeIf { it.isNotBlank() } ?: return
-        if (!AppNotifications.showNews(applicationContext, text)) return
+        val previousId = state.lastPostId
+        val previousOrder = postDateOrder(previousKey.substringAfter('|', ""))
+        val fresh = posts.filter { post ->
+            val id = post.id
+            val newerById = id != null && previousId != 0 && id > previousId
+            val newerByDate = postDateOrder(post.date) > previousOrder
+            (newerById || newerByDate) && postKey(post) != previousKey
+        }
+        if (fresh.isEmpty()) {
+            markPostsSeen(state, posts)
+            return
+        }
+        // Показ не удался — не помечаем, повторим в следующий раз.
+        if (!AppNotifications.showNews(applicationContext, newsDigestText(fresh))) return
         markPostsSeen(state, posts)
     }
 
@@ -476,7 +489,7 @@ class VidikonSyncWorker(
 
     /** Свежие ключи идут первыми, давние ограничиваем по количеству. */
     private fun mergePaymentKeys(known: List<String>, seen: Set<String>): Set<String> =
-        (known + seen).distinct().take(MAX_PAYMENT_KEYS).toSet()
+        (known + seen.sorted()).distinct().take(MAX_PAYMENT_KEYS).toSet()
 
     /** Один платёж — сумма, несколько — одна общая сумма, чтобы не спамить. */
     private fun paymentText(payments: List<Payment>): String {
@@ -716,10 +729,11 @@ internal fun paymentKey(payment: Payment?): String? = payment?.let {
     if (id.isNotEmpty()) {
         "id:$id"
     } else {
+        // Без номера статус тоже не включаем: он меняется у той же записи
+        // и давал бы повторное уведомление о том же платеже.
         listOf(
             it.date.orEmpty(),
             it.amount.orEmpty(),
-            it.status.orEmpty(),
         ).joinToString("|")
     }
 }

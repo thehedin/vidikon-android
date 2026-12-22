@@ -14,6 +14,7 @@ import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
@@ -699,9 +700,11 @@ class CabinetClient {
         )
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
-        // Форма смены всё ещё на странице — кабинет вернул ошибку.
-        if (page.html.contains("changeTarBtn")) {
-            throw IllegalStateException(errorText(page.html) ?: "Не удалось запланировать смену тарифа")
+        // Форма смены всё ещё на странице или кабинет вернул ошибку текстом:
+        // отсутствие кнопки само по себе не доказывает успех.
+        val error = errorText(page.html)
+        if (page.html.contains("changeTarBtn") || error != null) {
+            throw IllegalStateException(error ?: "Не удалось запланировать смену тарифа")
         }
         // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
         cachedDashboard = null
@@ -733,7 +736,14 @@ internal fun parseTariffOptions(html: String): List<TariffOption> {
         val options = mutableListOf<TariffOption>()
         for (row in doc.select("tr:has(a[href*=tariffChanging])")) {
             val link = row.selectFirst("a[href*=tariffChanging]") ?: continue
-            val tarid = Regex("tarid%5D=(\\d+)").find(link.attr("href"))?.groupValues?.get(1) ?: continue
+            val href = link.attr("href")
+            // Разбираем URL, а не сырую строку: кабинет может кодировать
+            // скобки иначе (%5B или [), и regex по «tarid%5D=» пропускал тариф.
+            val tarid = href.toHttpUrlOrNull()
+                ?.queryParameter("params[3][tarid]")
+                ?.takeIf { it.isNotBlank() }
+                ?: Regex("tarid%5D=(\\d+)").find(href)?.groupValues?.get(1)
+                ?: continue
             val cells = row.select("td")
             options.add(
                 TariffOption(
@@ -1104,7 +1114,14 @@ internal fun promisedPaymentSucceeded(html: String, url: String): Boolean {
     // содержать alert с отказом, и переход по URL не должен выдавать его
     // за успешно проведённый платёж.
     if (promisedPaymentRejected(html)) return false
-    if (url.contains("payment/promisedhistory", ignoreCase = true)) return true
+    if (url.contains("payment/promisedhistory", ignoreCase = true)) {
+        // Переход в историю сам по себе не доказывает успех: форма на
+        // странице или текст ошибки означают, что платёж не прошёл.
+        val parsed = Jsoup.parse(html)
+        if (parsed.selectFirst("#params_2_sum") != null) return false
+        if (errorText(html) != null) return false
+        return true
+    }
     val doc = Jsoup.parse(html)
     val successMessage = Regex(
         """Обещанн[а-яё]*\s+плат[её]ж\s+успешно\s+провед[её]н""",

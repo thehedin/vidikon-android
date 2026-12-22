@@ -17,7 +17,8 @@ class PendingPaymentMatchTest {
         date: String,
         amount: String,
         paymentId: String = "1",
-    ) = Payment(date = date, amount = amount, status = null, paymentId = paymentId)
+        status: String? = null,
+    ) = Payment(date = date, amount = amount, status = status, paymentId = paymentId)
 
     /** Заявка отправлена 15 декабря 2026 в 10:00 — сравнение идёт по дням. */
     private val startedAt: Long = Calendar.getInstance().apply {
@@ -74,5 +75,34 @@ class PendingPaymentMatchTest {
     @Test
     fun `пустая история ничего не закрывает`() {
         assertNull(matchPendingPayment(emptyList(), seenKeys = emptySet(), startedAt = startedAt))
+    }
+
+    @Test
+    fun `отклонённый платёж не закрывает заявку`() {
+        val payments = listOf(
+            payment("15 декабря 2026", "100,00", paymentId = "8", status = "Отклонён"),
+        )
+        assertNull(matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt))
+    }
+
+    @Test
+    fun `нечитаемая дата не закрывает заявку`() {
+        val payments = listOf(payment("неизвестно", "100,00", paymentId = "8"))
+        assertNull(matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt))
+    }
+
+    @Test
+    fun `при равных днях предпочитается сумма заявки`() {
+        val payments = listOf(
+            payment("15 декабря 2026", "100,00", paymentId = "21"),
+            payment("15 декабря 2026", "250,00", paymentId = "22"),
+        )
+        val match = matchPendingPayment(
+            payments,
+            seenKeys = emptySet(),
+            startedAt = startedAt,
+            expectedSum = "250,00",
+        )
+        assertEquals("22", match?.paymentId)
     }
 }

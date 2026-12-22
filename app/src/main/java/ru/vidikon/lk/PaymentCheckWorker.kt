@@ -135,7 +135,7 @@ class PaymentCheckWorker(
                             synchronized(notificationStateLock) {
                                 val known = payments.mapNotNull { paymentKey(it) }
                                 state.seenPaymentKeys =
-                                    (known + state.seenPaymentKeys).distinct()
+                                    (known + state.seenPaymentKeys.sorted()).distinct()
                                         .take(MAX_PAYMENT_KEYS_LIMIT)
                                         .toSet()
                                 state.pendingPaymentSum = null

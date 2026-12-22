@@ -203,6 +203,9 @@ class MarketClient(
             .post(form)
             .build()
         http.newCall(request).execute().use { response ->
+            // Ошибку сервера нельзя выдавать за пустой каталог: иначе экран
+            // покажет «ничего нет» вместо причины.
+            if (!response.isSuccessful) throw MarketException("Каталог услуг временно недоступен")
             response.body?.string().orEmpty()
         }
     }
