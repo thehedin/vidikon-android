@@ -111,12 +111,19 @@ fun AppLockScreen(
             scope.launch {
                 busy = true
                 val ok = withContext(Dispatchers.Default) { store.verify(candidate) }
+                val waitMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
                 busy = false
                 pin = ""
                 if (ok) {
                     onUnlocked()
                 } else {
-                    message = "Неверный PIN-код"
+                    // После серии ошибок проверка приостановлена: честно говорим
+                    // сколько ждать, иначе верный PIN выглядит «неверным».
+                    message = if (waitMs > 0) {
+                        "Слишком много попыток. Повторите через ${(waitMs + 999) / 1000} с"
+                    } else {
+                        "Неверный PIN-код"
+                    }
                 }
             }
         }

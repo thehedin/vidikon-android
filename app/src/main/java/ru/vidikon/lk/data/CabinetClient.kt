@@ -6,6 +6,8 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -158,11 +160,28 @@ class CabinetClient {
         }
     }
 
-    suspend fun login(login: String, password: String): LoginResult {
-        clearSession()
-        val start = fetch("/")
-        val csrf = csrfFrom(start.html)
-            ?: return LoginResult.Failure("Не удалось получить CSRF-токен кабинета")
+    /** Параллельные входы затирали бы cookie друг друга. */
+    private val loginMutex = Mutex()
+
+    suspend fun login(login: String, password: String): LoginResult =
+        loginMutex.withLock { loginLocked(login, password) }
+
+    private suspend fun loginLocked(login: String, password: String): LoginResult {
+        // Cookie старой сессии не стираем заранее: при сетевом сбое
+        // reauthenticate должен оставить текущую сессию рабочей. Кэш
+        // кабинета от прежней сессии недействителен в любом случае.
+        cachedDashboard = null
+        agreementId = null
+        var start = fetch("/")
+        var csrf = csrfFrom(start.html)
+        if (csrf == null) {
+            // Форма входа не найдена (возможно, старая сессия ещё жива и
+            // отдаёт кабинет без CSRF формы): просим страницу входа заново.
+            clearSession()
+            start = fetch("/")
+            csrf = csrfFrom(start.html)
+        }
+        if (csrf == null) return LoginResult.Failure("Не удалось получить CSRF-токен кабинета")
         if (hasCaptcha(start.html)) {
             return LoginResult.Failure("Кабинет запросил капчу — откройте сайт в браузере")
         }
@@ -179,6 +198,10 @@ class CabinetClient {
         )
 
         if (looksLikeLogin(response)) {
+            // Капча после POST — не неверный пароль: честно объясняем причину.
+            if (hasCaptcha(response.html)) {
+                return LoginResult.Failure("Кабинет запросил капчу — откройте сайт в браузере")
+            }
             return LoginResult.Failure(messageFrom(response.html) ?: "Неверный логин или пароль")
         }
         if (looksLikePasswordChange(response)) {
@@ -545,7 +568,11 @@ class CabinetClient {
         // могут быть свои элементы с классом .error, не относящиеся к кабинету:
         // проверять по ним отказ нельзя, иначе пользователь не попадёт на оплату.
         val finalUrl = page.url.toHttpUrl()
-        val externalGateway = (finalUrl.scheme == "http" || finalUrl.scheme == "https") &&
+        // Ввод карты допустим только на HTTPS: http-страницу шлюза не открываем.
+        if (finalUrl.scheme == "http") {
+            throw IllegalStateException("Платёжный шлюз открыт по незащищённому адресу")
+        }
+        val externalGateway = finalUrl.scheme == "https" &&
             !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
         if (externalGateway) {
             // После оплаты баланс и история изменятся: кэш больше не актуален.
