@@ -64,6 +64,31 @@
 
 Требуется Android 7.0 (API 24) или новее.
 
+## Скриншоты
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/android/01-welcome.jpg" width="250" alt="Добро пожаловать"><br>Добро пожаловать</td>
+    <td align="center"><img src="docs/screenshots/android/02-address-check.jpg" width="250" alt="Проверка адреса"><br>Проверка адреса</td>
+    <td align="center"><img src="docs/screenshots/android/03-tariffs.jpg" width="250" alt="Тарифы Видикон"><br>Тарифы Видикон</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/android/04-login.jpg" width="250" alt="Вход"><br>Вход</td>
+    <td align="center"><img src="docs/screenshots/android/05-greeting.jpg" width="250" alt="Приветствие после входа"><br>Приветствие после входа</td>
+    <td align="center"><img src="docs/screenshots/android/06-balance.jpg" width="250" alt="Баланс"><br>Баланс</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/android/07-payments.jpg" width="250" alt="Платежи"><br>Платежи</td>
+    <td align="center"><img src="docs/screenshots/android/08-payment-history.jpg" width="250" alt="История платежей"><br>История платежей</td>
+    <td align="center"><img src="docs/screenshots/android/09-services.jpg" width="250" alt="Тарифы и услуги"><br>Тарифы и услуги</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/android/10-news.jpg" width="250" alt="Новости"><br>Новости</td>
+    <td align="center"><img src="docs/screenshots/android/11-help.jpg" width="250" alt="Помощь"><br>Помощь</td>
+    <td></td>
+  </tr>
+</table>
+
 ## Сборка
 
 Нужны JDK 17 и Android SDK с платформой 37.
