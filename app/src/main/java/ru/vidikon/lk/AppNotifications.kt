@@ -154,9 +154,12 @@ object AppNotifications {
 
     /** Убирает из шторки уведомления удалённого абонента. */
     fun cancelProfile(context: Context, profileId: String) {
-        val manager = NotificationManagerCompat.from(context)
-        manager.cancel(profileNotificationId(profileId, ID_PAYMENT_BASE))
-        manager.cancel(profileNotificationId(profileId, ID_BALANCE_BASE))
+        // Тот же lock, что у показа: отмена не должна разойтись с notify.
+        synchronized(notificationStateLock) {
+            val manager = NotificationManagerCompat.from(context)
+            manager.cancel(profileNotificationId(profileId, ID_PAYMENT_BASE))
+            manager.cancel(profileNotificationId(profileId, ID_BALANCE_BASE))
+        }
     }
 
     /** Полный выход или стирание: в шторке не должно остаться данных абонентов. */
@@ -202,6 +205,25 @@ object AppNotifications {
     // в runCatching на случай, если система отзовёт разрешение между проверками.
     @SuppressLint("MissingPermission")
     private fun show(
+        context: Context,
+        id: Int,
+        channel: String,
+        title: String,
+        text: String,
+        publicText: String,
+        tab: String,
+        profileId: String?,
+    ): Boolean = synchronized(notificationStateLock) {
+        showLocked(context, id, channel, title, text, publicText, tab, profileId)
+    }
+
+    /**
+     * Вызывается под [notificationStateLock]: проверка маркера wipe, показ и
+     * его снятие не должны перемешиваться с очисткой при полном выходе
+     * (иначе notify мог проскочить между cancelAll и снятием маркера).
+     */
+    @SuppressLint("MissingPermission")
+    private fun showLocked(
         context: Context,
         id: Int,
         channel: String,

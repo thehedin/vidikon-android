@@ -286,7 +286,8 @@ private fun requestBatteryExemptionOnce(context: Context, store: NotificationSta
     batteryExemptionIntent(context, once = true, store)?.let { startBatteryExemption(context, it) }
 }
 
-enum class HomeTab { Balance, Payments, Services, Notifications, Support, Security }
+// Порядок совпадает с нижней панелью: он же задаёт направление слайда.
+enum class HomeTab { Balance, Payments, Services, Notifications, Security, Support }
 
 class MainActivity : FragmentActivity() {
     /** Та же модель, что и в VidikonApp: deep-link должен видеть её состояние. */

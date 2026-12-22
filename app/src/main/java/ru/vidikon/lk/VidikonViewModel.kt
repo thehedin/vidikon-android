@@ -2614,15 +2614,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         wipeJob = viewModelScope.launch {
             val wiped = withContext(Dispatchers.IO + NonCancellable) {
                 val cleared = runCatching { clearStoredData() }.getOrDefault(false)
+                if (!cleared) return@withContext false
                 // Уведомления снимаются внутри clearStoredData() до снятия
-                // маркера: пока маркер висит, in-flight worker не может
-                // показать уведомление абонента.
-                if (cleared && !WipeState.clear(getApplication())) {
-                    // Маркер не снялся: следующий старт повторит очистку
-                    // (данные уже пусты, повторная очистка безвредна).
-                    false
-                } else {
-                    cleared
+                // маркера, а сам маркер снимаем под тем же lock, что и показ
+                // уведомлений: иначе notify мог проскочить между cancelAll и
+                // снятием маркера и остаться в шторке единственным.
+                synchronized(notificationStateLock) {
+                    if (!WipeState.clear(getApplication())) {
+                        // Маркер не снялся: следующий старт повторит очистку
+                        // (данные уже пусты, повторная очистка безвредна).
+                        false
+                    } else {
+                        true
+                    }
                 }
             }
             uiState = UiState(
