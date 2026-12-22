@@ -321,6 +321,9 @@ class MainActivity : FragmentActivity() {
             profileRequestVersion.intValue = savedInstanceState.getInt(KEY_PROFILE_VERSION, 0)
             requestedTab.value = restoreTab(savedInstanceState.getString(KEY_REQUESTED_TAB))
             requestedProfileId.value = savedInstanceState.getString(KEY_REQUESTED_PROFILE)
+            // After process death the launch intent can still carry a notification
+            // deep-link; apply it on top of the restored navigation state.
+            applyNotificationIntent(intent)
         }
         setContent {
             MaterialTheme(colorScheme = VidikonColorScheme) {
@@ -350,9 +353,13 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        applyNotificationIntent(intent)
-        requestedTabVersion.intValue += 1
-        profileRequestVersion.intValue += 1
+        // A plain launcher resume must not reset the current tab and subscreen
+        // back to Balance; bump versions only for a real notification deep-link.
+        if (intent.hasExtra(AppNotifications.EXTRA_OPEN_TAB)) {
+            applyNotificationIntent(intent)
+            requestedTabVersion.intValue += 1
+            profileRequestVersion.intValue += 1
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
