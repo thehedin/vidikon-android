@@ -87,7 +87,7 @@ class SecurityStore(context: Context) {
         if (storageReset || !isValidPin(pin)) return false
         val store = prefs ?: return false
         val algorithm = availableKdf() ?: return false
-        resetPinFailuresLocked()
+        resetPinFailuresLocked(store)
         val salt = newSalt()
         val hash = hashPin(pin, salt, algorithm) ?: return false
         return runCatching {
@@ -106,7 +106,7 @@ class SecurityStore(context: Context) {
         if (storageReset || !isValidPin(pin)) return false
         val store = prefs ?: return false
         val algorithm = availableKdf() ?: return false
-        resetPinFailuresLocked()
+        resetPinFailuresLocked(store)
         val salt = newSalt()
         val hash = hashPin(pin, salt, algorithm) ?: return false
         return runCatching {
@@ -128,8 +128,8 @@ class SecurityStore(context: Context) {
     fun disable(): Boolean = synchronized(accessLock) {
         // Файлы защиты уже сброшены: выключать нечего.
         if (storageReset) return true
-        resetPinFailuresLocked()
         val store = prefs ?: return false
+        resetPinFailuresLocked(store)
         runCatching {
             store.edit()
                 .putBoolean(KEY_ENABLED, false)
@@ -146,33 +146,45 @@ class SecurityStore(context: Context) {
      * даже не запускает PBKDF2.
      */
     fun lockoutRemainingMs(): Long = synchronized(accessLock) {
-        (pinBlockedUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (storageReset) return 0L
+        val store = prefs ?: return 0L
+        (store.getLong(KEY_BLOCKED_UNTIL, 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
     }
 
     /** Проверяет PIN. false — неверный код или пауза, true — вход разрешён. */
     fun verify(pin: String): Boolean = synchronized(accessLock) {
-        if (storageReset || System.currentTimeMillis() < pinBlockedUntilMs) return false
+        if (storageReset) return false
         val store = prefs ?: return false
+        val now = System.currentTimeMillis()
+        if (now < store.getLong(KEY_BLOCKED_UNTIL, 0L)) return false
         val ok = runCatching { verifyLocked(store, pin) }.getOrDefault(false)
-        if (ok) resetPinFailuresLocked() else notePinFailureLocked()
+        if (ok) resetPinFailuresLocked(store) else notePinFailureLocked(store, now)
         ok
     }
 
-    private fun resetPinFailuresLocked() {
-        failedPinAttempts = 0
-        pinBlockedUntilMs = 0L
+    @SuppressLint("ApplySharedPref", "UseKtx")
+    private fun resetPinFailuresLocked(store: SharedPreferences) {
+        // commit: пауза должна пережить и kill процесса.
+        store.edit().remove(KEY_FAILED_ATTEMPTS).remove(KEY_BLOCKED_UNTIL).commit()
     }
 
-    private fun notePinFailureLocked() {
-        failedPinAttempts++
+    @SuppressLint("ApplySharedPref", "UseKtx")
+    private fun notePinFailureLocked(store: SharedPreferences, now: Long) {
+        // Счётчик живёт в хранилище, а не в памяти: force-quit не должен
+        // снимать паузу и ускорять перебор 4-значного PIN.
+        val failures = store.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
         // 5, 10, 15, 20+ ошибок → 30 с, 2 мин, 10 мин, 30 мин.
-        pinBlockedUntilMs = when {
-            failedPinAttempts < 5 -> 0L
-            failedPinAttempts < 10 -> System.currentTimeMillis() + 30_000L
-            failedPinAttempts < 15 -> System.currentTimeMillis() + 120_000L
-            failedPinAttempts < 20 -> System.currentTimeMillis() + 600_000L
-            else -> System.currentTimeMillis() + 1_800_000L
+        val delay = when {
+            failures < 5 -> 0L
+            failures < 10 -> 30_000L
+            failures < 15 -> 120_000L
+            failures < 20 -> 600_000L
+            else -> 1_800_000L
         }
+        store.edit()
+            .putInt(KEY_FAILED_ATTEMPTS, failures)
+            .putLong(KEY_BLOCKED_UNTIL, if (delay > 0) now + delay else 0L)
+            .commit()
     }
 
     private fun verifyLocked(store: SharedPreferences, pin: String): Boolean {
@@ -207,7 +219,6 @@ class SecurityStore(context: Context) {
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun clear(): Boolean = synchronized(accessLock) {
         if (storageReset) return true
-        resetPinFailuresLocked()
         val store = prefs
         if (store != null) {
             val cleared = runCatching { store.edit().clear().commit() }.getOrDefault(false)
@@ -247,10 +258,6 @@ class SecurityStore(context: Context) {
         @Volatile
         private var storageReset: Boolean = false
 
-        /** Число подряд неверных PIN и момент, до которого проверка запрещена. */
-        private var failedPinAttempts: Int = 0
-        private var pinBlockedUntilMs: Long = 0L
-
         fun lastKnownSettings(): SecuritySettings? = cachedSettings
 
         private const val FILE_NAME = "vidikon_security"
@@ -258,6 +265,8 @@ class SecurityStore(context: Context) {
         private const val KEY_KDF = "kdf"
         private const val KEY_SALT = "salt"
         private const val KEY_HASH = "hash"
+        private const val KEY_FAILED_ATTEMPTS = "pin_failed_attempts"
+        private const val KEY_BLOCKED_UNTIL = "pin_blocked_until"
         private const val KEY_BIOMETRIC = "biometric"
 
         private const val ITERATIONS = 120_000
