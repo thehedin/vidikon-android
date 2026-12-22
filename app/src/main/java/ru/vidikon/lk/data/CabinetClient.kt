@@ -191,16 +191,23 @@ class CabinetClient {
             return LoginResult.Failure("Кабинет запросил капчу — откройте сайт в браузере")
         }
 
-        val response = submit(
-            "/api.php?r=site/login",
-            mapOf(
-                "LoginForm[login]" to login,
-                "LoginForm[password]" to password,
-                "YII_CSRF_TOKEN" to csrf,
-                "yt0" to "Enter",
-            ),
-            referer = "$BASE_URL/",
-        )
+        val response = try {
+            submit(
+                "/api.php?r=site/login",
+                mapOf(
+                    "LoginForm[login]" to login,
+                    "LoginForm[password]" to password,
+                    "YII_CSRF_TOKEN" to csrf,
+                    "yt0" to "Enter",
+                ),
+                referer = "$BASE_URL/",
+            )
+        } catch (exception: SessionExpiredException) {
+            // Кабинет отвечает 401 на неверные данные, а 401 со страницей
+            // входа общий разбор считает истёкшей сессией. На форме входа
+            // это именно неверный логин/пароль.
+            return LoginResult.Failure("Неверный логин или пароль")
+        }
 
         if (looksLikeLogin(response)) {
             // Капча после POST — не неверный пароль: честно объясняем причину.
