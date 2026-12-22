@@ -124,7 +124,7 @@ class PaymentCheckWorker(
                                     profileId = profileId,
                                     contract = profile?.contract ?: credentials.first,
                                     address = profile?.address,
-                                    amount = parseMoney(match.amount) ?: 0.0,
+                                    amount = parseMoney(match.amount),
                                 )
                             }
                             // Снимок для списка профилей: зачисление меняет баланс.

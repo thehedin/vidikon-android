@@ -1665,7 +1665,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                                 profileId = profileId,
                                 contract = profile?.contract ?: profileId,
                                 address = profile?.address,
-                                amount = parseMoney(credited?.amount) ?: 0.0,
+                                amount = parseMoney(credited?.amount),
                             )
                         }
                         break
@@ -1766,7 +1766,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             profileId = profileId,
                             contract = profile?.contract ?: profileId,
                             address = profile?.address,
-                            amount = parseMoney(credited?.amount) ?: 0.0,
+                            amount = parseMoney(credited?.amount),
                         )
                     }
                 }
