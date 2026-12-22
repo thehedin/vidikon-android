@@ -111,24 +111,37 @@ class CaptchaTokenProvider(context: Context) {
     }
 
     private suspend fun mintToken(view: WebView): String? {
-        val script = """
+        val start = """
             (function(){
-              return new Promise(function(resolve){
-                try {
-                  var ids = Object.keys(window.___grecaptcha_cfg.clients || {});
-                  if (!ids.length) { resolve(JSON.stringify({ok:false,error:'no-widget'})); return; }
-                  grecaptcha.execute(Number(ids[0])).then(
-                    function(token){ resolve(JSON.stringify({ok:true,token:token})); },
-                    function(error){ resolve(JSON.stringify({ok:false,error:String(error)})); }
-                  );
-                } catch (error) {
-                  resolve(JSON.stringify({ok:false,error:String(error)}));
-                }
-              });
+              window.__vidikonCaptcha = '';
+              window.__vidikonCaptchaError = '';
+              try {
+                var ids = Object.keys((window.___grecaptcha_cfg && window.___grecaptcha_cfg.clients) || {});
+                if (!ids.length) { window.__vidikonCaptchaError = 'no-widget'; return 'started'; }
+                grecaptcha.execute(Number(ids[0]), {action:'Form'}).then(
+                  function(token){ window.__vidikonCaptcha = token || ''; },
+                  function(error){ window.__vidikonCaptchaError = String(error); }
+                ).catch(function(error){ window.__vidikonCaptchaError = String(error); });
+                return 'started';
+              } catch (error) {
+                window.__vidikonCaptchaError = String(error);
+                return 'started';
+              }
             })()
         """.trimIndent()
-        val raw = evaluate(view, script) ?: return null
-        return parseCaptchaMintResult(raw)
+        evaluate(view, start) ?: return null
+        val deadline = System.currentTimeMillis() + MINT_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val token = evaluate(view, "window.__vidikonCaptcha || ''")
+                ?.let { parseJsStringResult(it) }
+            if (!token.isNullOrEmpty()) return token
+            val error = evaluate(view, "window.__vidikonCaptchaError || ''")
+                ?.let { parseJsStringResult(it) }
+            if (!error.isNullOrEmpty()) return null
+            delay(POLL_INTERVAL_MS)
+        }
+        pageReady = false
+        return null
     }
 
     private suspend fun evaluate(view: WebView, script: String): String? =
@@ -142,6 +155,15 @@ class CaptchaTokenProvider(context: Context) {
             }
         }
 }
+
+internal fun parseJsStringResult(raw: String): String? = runCatching {
+    val element = JsonParser.parseString(raw)
+    when {
+        element.isJsonNull -> null
+        element.isJsonPrimitive && element.asJsonPrimitive.isString -> element.asString
+        else -> raw.trim('"')
+    }
+}.getOrNull()
 
 /** Ответ evaluateJavascript — JSON-литерал со строкой JSON внутри. */
 internal fun parseCaptchaMintResult(raw: String): String? = runCatching {
