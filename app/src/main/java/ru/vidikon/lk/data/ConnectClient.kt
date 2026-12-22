@@ -273,7 +273,13 @@ class ConnectClient(
             .post(body)
             .build()
         http.newCall(request).execute().use { response ->
-            response.body?.string().orEmpty()
+            val body = response.body?.string().orEmpty()
+            // Челендж Beget приходит и с ошибочным кодом: его тело нужно
+            // разобрать, а не превращать в «не удалось отправить».
+            if (!response.isSuccessful && !isBegetChallenge(body)) {
+                throw ConnectException("Сайт провайдера недоступен (HTTP ${response.code})")
+            }
+            body
         }
     }
 }

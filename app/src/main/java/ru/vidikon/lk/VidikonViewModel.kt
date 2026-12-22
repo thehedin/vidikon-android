@@ -262,6 +262,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private var paymentJob: Job? = null
     /** Опрос зачисления, пока открыт экран результата оплаты. */
     private var resultPollJob: Job? = null
+    /** Единственная проверка заявки на зачисление в момент времени. */
+    private var creditCheckJob: Job? = null
     /** Экран результата уже закрывали в этом процессе: не показывать его снова. */
     private var resultDismissed = false
     /** Активная операция добровольной блокировки. */
@@ -1510,12 +1512,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun checkPendingCredit() {
         // Без активной сессии проверять нечем: холодный старт сначала логинится.
         if (uiState.token == null) return
+        // Две параллельные проверки могли бы опубликовать результат наперегонки.
+        if (creditCheckJob?.isActive == true) return
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
         val startedAt = store.pendingPaymentStartedAt
         if (startedAt == 0L) return
         val attemptSum = store.pendingPaymentSum
-        sessionScope.launch {
+        creditCheckJob = sessionScope.launch {
             var credited: Payment? = null
             var balanceText: String? = null
             try {
@@ -1536,7 +1540,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         // чтобы общее уведомление «новый платёж» не повторилось.
                         val known = payments.mapNotNull { paymentKey(it) }
                         store.seenPaymentKeys =
-                            (known + store.seenPaymentKeys).distinct().take(500).toSet()
+                            (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
                         store.pendingPaymentSum = null
                         store.pendingPaymentStartedAt = 0L
                     }
@@ -1586,13 +1590,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         resultPollJob = sessionScope.launch {
             val store = NotificationStateStore(getApplication(), profileId)
             val profile = uiState.activeProfile
+            val pollDeadline = System.currentTimeMillis() + PAYMENT_POLL_MAX_MS
             // Опрашиваем, пока открыто окно: закрытие экрана отменяет корутину.
             while (isActive && uiState.paymentResult != null) {
                 delay(PAYMENT_POLL_INTERVAL_MS)
                 if (!isActive || uiState.paymentResult == null) break
-                // Абонента сменили или заявка просрочена: опрос больше не про неё.
+                // Абонента сменили, заявка просрочена или опрос исчерпал
+                // отведённое время: этот цикл больше не про неё.
                 if ((uiState.activeProfileId ?: LEGACY_PROFILE_ID) != profileId) break
                 if (System.currentTimeMillis() - startedAt >= PAYMENT_PENDING_TTL_MS) break
+                if (System.currentTimeMillis() >= pollDeadline) break
                 try {
                     val payments = readSession { repository.paymentHistory() }
                     var credited: Payment? = null
@@ -1608,7 +1615,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             credited = match
                             val known = payments.mapNotNull { paymentKey(it) }
                             store.seenPaymentKeys =
-                                (known + store.seenPaymentKeys).distinct().take(500).toSet()
+                                (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
                             store.pendingPaymentSum = null
                             store.pendingPaymentStartedAt = 0L
                         }
@@ -1685,11 +1692,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * обновляем баланс и показываем уведомление, экран не открываем заново.
      */
     private fun quietCreditCheck() {
+        if (creditCheckJob?.isActive == true) return
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
         val startedAt = store.pendingPaymentStartedAt
         if (startedAt == 0L || uiState.token == null) return
-        sessionScope.launch {
+        creditCheckJob = sessionScope.launch {
             try {
                 val now = System.currentTimeMillis()
                 if (now - startedAt >= PAYMENT_PENDING_TTL_MS) {
@@ -1714,7 +1722,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         credited = match
                         val known = payments.mapNotNull { paymentKey(it) }
                         store.seenPaymentKeys =
-                            (known + store.seenPaymentKeys).distinct().take(500).toSet()
+                            (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
                         store.pendingPaymentSum = null
                         store.pendingPaymentStartedAt = 0L
                     }
@@ -2444,10 +2452,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // busy-флаги: иначе tariff/connect/market/payment запирают UI (включая
         // «Назад») до перезапуска процесса. profileBusy не трогаем: его
         // выставляет вызывающий код для новой операции.
-        listOf(paymentJob, resultPollJob, voluntaryJob, tariffJob, marketJob, connectJob)
+        listOf(paymentJob, resultPollJob, creditCheckJob, voluntaryJob, tariffJob, marketJob, connectJob)
             .forEach { it?.cancel() }
         paymentJob = null
         resultPollJob = null
+        creditCheckJob = null
         voluntaryJob = null
         tariffJob = null
         marketJob = null
@@ -2706,6 +2715,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
 /** Интервал опроса зачисления, пока открыт экран результата оплаты. */
 private const val PAYMENT_POLL_INTERVAL_MS = 10_000L
+
+/**
+ * Сколько опрашивать зачисление на открытом экране. Дальше заявку догоняют
+ * фоновая проверка и возвращение в приложение: бесконечный опрос раз в 10 с
+ * зря дёргал бы кабинет.
+ */
+private const val PAYMENT_POLL_MAX_MS = 30L * 60 * 1000
 
 /** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
 private const val PAYMENT_PENDING_TTL_MS = 72L * 60 * 60 * 1000

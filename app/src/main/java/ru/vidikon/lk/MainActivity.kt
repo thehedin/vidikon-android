@@ -589,6 +589,9 @@ fun VidikonApp(
     // Переход из уведомления к нужному абоненту. Пока приложение за замком
     // или идёт обязательная смена пароля — ждём. После обработки запрос
     // сбрасывается, чтобы повторная разблокировка не переключила профиль снова.
+    // Переключение принято, но ещё выполняется: запрос помечаем обработанным
+    // только по завершении попытки, а не в момент запуска.
+    var profileSwitchAccepted by remember { mutableStateOf(false) }
     LaunchedEffect(
         requestedProfileId,
         profileRequestVersion,
@@ -596,14 +599,26 @@ fun VidikonApp(
         state.token,
         state.pendingToken,
         state.profilesLoaded,
+        state.profileBusy,
+        state.activeProfileId,
     ) {
-        val id = requestedProfileId ?: return@LaunchedEffect
+        val id = requestedProfileId ?: run {
+            profileSwitchAccepted = false
+            return@LaunchedEffect
+        }
         if (appLocked) return@LaunchedEffect
         if (state.pendingToken != null) return@LaunchedEffect
         // На холодном старте профили ещё читаются в фоне: до первого ответа
         // хранилища «профиль не найден» — не факт, что он удалён.
         if (!vm.uiState.profilesLoaded) return@LaunchedEffect
-        while (vm.uiState.loading || vm.uiState.profileBusy) delay(200)
+        if (vm.uiState.profileBusy) return@LaunchedEffect
+        if (profileSwitchAccepted) {
+            // Попытка завершилась (успехом или отказом): deep-link больше
+            // не держим, иначе он завис бы навсегда.
+            profileSwitchAccepted = false
+            onProfileRequestHandled()
+            return@LaunchedEffect
+        }
         val current = vm.uiState
         val needsLogin = current.token == null || id != current.activeProfileId
         if (!needsLogin) {
@@ -615,10 +630,10 @@ fun VidikonApp(
             onProfileRequestHandled()
             return@LaunchedEffect
         }
-        // Помечаем обработанным только после того, как переключение принято;
-        // иначе неудачный старт «съел» бы deep-link. Ошибки смены абонента
-        // из уведомления не показываем — пользователь ждёт нужную вкладку.
-        if (vm.switchProfile(id, silent = true)) onProfileRequestHandled()
+        // Ошибки смены абонента из уведомления не показываем: пользователь
+        // ждёт нужную вкладку. Отказ по busy не потребляем — эффект
+        // перезапустится, когда флаг снимется.
+        if (vm.switchProfile(id, silent = true)) profileSwitchAccepted = true
     }
 
     Scaffold(
@@ -4450,8 +4465,19 @@ private fun PaymentGatewayScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef.value?.destroy()
+            webViewRef.value?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                clearHistory()
+                clearCache(true)
+                clearFormData()
+                destroy()
+            }
             webViewRef.value = null
+            // Данные карты/сессии шлюза не должны пережить окно оплаты.
+            // Основную сессию кабинета это не задевает: она живёт в OkHttp.
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
         }
     }
 }
