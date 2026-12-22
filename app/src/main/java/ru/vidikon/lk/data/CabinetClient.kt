@@ -155,7 +155,9 @@ class CabinetClient {
         val url = request.url
         val trusted = url.scheme == "https" && url.host.equals(BASE_HOST, ignoreCase = true)
         if (trusted) return
-        val gateway = request.tag(GatewayRedirect::class.java) != null
+        // Шлюз тоже только по https: http-хоп увёл бы данные платежа
+        // открытым текстом ещё до проверки итогового адреса.
+        val gateway = request.tag(GatewayRedirect::class.java) != null && url.scheme == "https"
         if (!gateway) {
             throw IOException("Кабинет перенаправил на небезопасный адрес")
         }
@@ -175,9 +177,11 @@ class CabinetClient {
         agreementId = null
         var start = fetch("/")
         var csrf = csrfFrom(start.html)
-        if (csrf == null) {
-            // Форма входа не найдена (возможно, старая сессия ещё жива и
-            // отдаёт кабинет без CSRF формы): просим страницу входа заново.
+        // Если кабинет уже открыт старой сессией, форму входа не покажут:
+        // POST логина мог бы «успешно» вернуть чужой кабинет и выдать его за
+        // вход нужным логином. Чистим сессию только после удачного запроса,
+        // чтобы сетевой сбой не оставил текущую сессию без cookie.
+        if (csrf == null || !looksLikeLogin(start)) {
             clearSession()
             start = fetch("/")
             csrf = csrfFrom(start.html)
@@ -1580,7 +1584,16 @@ internal fun parsePasswordForm(
     val r = fieldValue("r")
         ?: Regex("""[?&]r=([^&]+)""").find(action)?.groupValues?.get(1)
         ?: "password/settings"
-    val submitValue = fieldValue("yt0") ?: "Сменить"
+    // Имя кнопки отправки берём из самой формы: Yii не всегда называет её yt0,
+    // а без правильного поля кабинет молча не примет смену пароля.
+    val submitInput = form.getElementsByTag("input").firstOrNull { input ->
+        input.attr("type").equals("submit", ignoreCase = true) &&
+            input.attr("name").isNotBlank()
+    }
+    val submitName = submitInput?.attr("name")?.trim()?.takeIf { it.isNotEmpty() } ?: "yt0"
+    val submitValue = submitInput?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: fieldValue("yt0")
+        ?: "Сменить"
     val fields = form.getElementsByTag("input")
         .map { it.attr("name") }
         .filter { it.isNotBlank() }
@@ -1593,10 +1606,10 @@ internal fun parsePasswordForm(
         fields = fields,
         requirements = requirements,
         r = r,
-        submitName = "yt0",
+        submitName = submitName,
         submitValue = submitValue,
     )
-    val pending = PendingChange(login, action, csrf, r, "yt0", submitValue)
+    val pending = PendingChange(login, action, csrf, r, submitName, submitValue)
     return uiForm to pending
 }
 

@@ -78,8 +78,10 @@ class PaymentCheckWorker(
                 // гасим тихо: если деньги всё же дойдут, общее уведомление
                 // «новый платёж» покажет их (при включённой категории).
                 synchronized(notificationStateLock) {
-                    state.pendingPaymentSum = null
-                    state.pendingPaymentStartedAt = 0L
+                    if (!WipeState.isPending(applicationContext)) {
+                        state.pendingPaymentSum = null
+                        state.pendingPaymentStartedAt = 0L
+                    }
                 }
                 continue
             }
@@ -102,6 +104,13 @@ class PaymentCheckWorker(
                             )
                         }
                         if (match != null) {
+                            // Абонента могли удалить, пока шли запросы: уведомление
+                            // с его договором и адресом показывать нельзя.
+                            if (profileId != LEGACY_PROFILE_ID &&
+                                profileStore.state().profiles.none { it.id == profileId }
+                            ) {
+                                return stillPending
+                            }
                             // Уведомление — ответ на действие самого пользователя:
                             // категория «Новые платежи» на него не влияет.
                             if (preferences.master) {
@@ -133,13 +142,15 @@ class PaymentCheckWorker(
                             // сообщение о зачислении (повтор заменит то же
                             // уведомление, а не создаст второе).
                             synchronized(notificationStateLock) {
-                                val known = payments.mapNotNull { paymentKey(it) }
-                                state.seenPaymentKeys =
-                                    (known + state.seenPaymentKeys.sorted()).distinct()
-                                        .take(MAX_PAYMENT_KEYS_LIMIT)
-                                        .toSet()
-                                state.pendingPaymentSum = null
-                                state.pendingPaymentStartedAt = 0L
+                                if (!WipeState.isPending(applicationContext)) {
+                                    val known = payments.mapNotNull { paymentKey(it) }
+                                    state.seenPaymentKeys =
+                                        (known + state.seenPaymentKeys.sorted()).distinct()
+                                            .take(MAX_PAYMENT_KEYS_LIMIT)
+                                            .toSet()
+                                    state.pendingPaymentSum = null
+                                    state.pendingPaymentStartedAt = 0L
+                                }
                             }
                         } else {
                             stillPending = true
@@ -177,9 +188,14 @@ class PaymentCheckWorker(
         /** Лимит ключей платежей — как в VidikonSyncWorker. */
         private const val MAX_PAYMENT_KEYS_LIMIT = 500
 
+        /** Общий lock пары start/cancel: иначе старт после отмены переживёт выход. */
+        private val scheduleLock = Any()
+
         /** Останавливает проверку (полный выход): заявки всё равно стираются. */
         fun cancel(context: Context) {
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            synchronized(scheduleLock) {
+                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            }
         }
 
         /** Запускает первую ступень (или перезапускает цепочку). */
@@ -198,11 +214,15 @@ class PaymentCheckWorker(
                 )
                 .setInputData(workDataOf(KEY_STEP to step))
                 .build()
-            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                request,
-            )
+            synchronized(scheduleLock) {
+                // Повторная проверка под lock: cancel мог пройти после первой.
+                if (WipeState.isPending(context)) return
+                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                    WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    request,
+                )
+            }
         }
     }
 }

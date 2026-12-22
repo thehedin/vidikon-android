@@ -287,6 +287,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var sessionEpoch = 0
 
+    /** Поколение записи снимка активного профиля: старый результат не затирает новый. */
+    @Volatile
+    private var snapshotVersion = 0
+
     /** Общий lock на запуск wipe и запись профилей. */
     private val wipeWriteLock = Any()
 
@@ -422,8 +426,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             val wiped = runCatching { clearStoredData() }.getOrDefault(false)
             // Уведомления снимаются внутри clearStoredData() до снятия маркера:
             // иначе in-flight worker мог бы показать уведомление уже
-            // очищенного абонента.
-            if (!wiped || !WipeState.clear(getApplication())) {
+            // очищенного абонента. Маркер снимаем под тем же lock, что и
+            // показ уведомлений.
+            val cleared = wiped && synchronized(notificationStateLock) {
+                WipeState.clear(getApplication())
+            }
+            if (!cleared) {
                 // Маркер не снялся: следующий старт повторит очистку.
                 return StartupState(profiles = null)
             }
@@ -2392,8 +2400,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             }
             .firstOrNull()
             ?: sessionLogin
+        // Поколение снимка: более старая загрузка не должна затереть
+        // результат новой, завершившись позже.
+        val snapshotGeneration = ++snapshotVersion
         val saved = withContext(Dispatchers.IO) {
             writeIfNotWiping {
+                if (snapshotGeneration != snapshotVersion) return@writeIfNotWiping null
                 profileStore.updateSnapshot(
                     id = activeId,
                     contract = contract,
@@ -2406,6 +2418,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 profileStore.state()
             }
         } ?: return
+        if (snapshotGeneration != snapshotVersion) return
         if (isWipeActive()) return
         uiState = uiState.copy(
             savedProfiles = saved.profiles,

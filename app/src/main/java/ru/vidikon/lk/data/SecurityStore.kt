@@ -154,6 +154,9 @@ class SecurityStore(context: Context) {
     /** Проверяет PIN. false — неверный код или пауза, true — вход разрешён. */
     fun verify(pin: String): Boolean = synchronized(accessLock) {
         if (storageReset) return false
+        // Пустой/неформатный PIN не может быть верным, но и расходовать
+        // лимит попыток на пустое поле нельзя.
+        if (!isValidPin(pin)) return false
         val store = prefs ?: return false
         val now = System.currentTimeMillis()
         if (now < store.getLong(KEY_BLOCKED_UNTIL, 0L)) return false

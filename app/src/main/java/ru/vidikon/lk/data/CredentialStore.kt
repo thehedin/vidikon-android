@@ -30,8 +30,10 @@ class CredentialStore(context: Context) {
         )
     }
 
-    fun load(): Pair<String, String>? {
-        return try {
+    // Миграция, фоновый воркер и полный выход ходят сюда параллельно:
+    // без общего lock чтение могло вернуть пару прямо посреди clear().
+    fun load(): Pair<String, String>? = synchronized(accessLock) {
+        try {
             val login = prefs.getString(KEY_LOGIN, null)
             val password = prefs.getString(KEY_PASSWORD, null)
             if (login.isNullOrBlank() || password.isNullOrEmpty()) null else login to password
@@ -46,35 +48,43 @@ class CredentialStore(context: Context) {
     }
 
     fun save(login: String, password: String) {
-        try {
-            prefs.edit {
-                putString(KEY_LOGIN, login.trim())
-                putString(KEY_PASSWORD, password)
+        synchronized(accessLock) {
+            try {
+                prefs.edit {
+                    putString(KEY_LOGIN, login.trim())
+                    putString(KEY_PASSWORD, password)
+                }
+            } catch (exception: Exception) {
+                // Хранилище недоступно (например, ключ ещё не создан после перезагрузки) —
+                // вход продолжается, просто данные не сохранятся до следующего раза.
+            } catch (error: LinkageError) {
+                // Keystore-классы отсутствуют на старых прошивках — вход не блокируем.
             }
-        } catch (exception: Exception) {
-            // Хранилище недоступно (например, ключ ещё не создан после перезагрузки) —
-            // вход продолжается, просто данные не сохранятся до следующего раза.
-        } catch (error: LinkageError) {
-            // Keystore-классы отсутствуют на старых прошивках — вход не блокируем.
         }
     }
 
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен: выход должен быть подтверждённым.
-    fun clear(): Boolean {
-        return try {
-            if (prefs.edit().clear().commit()) return true
-            deletePreferenceFiles(appContext, FILE_NAME)
+    fun clear(): Boolean = synchronized(accessLock) {
+        val cleared = try {
+            prefs.edit().clear().commit()
         } catch (exception: Exception) {
-            deletePreferenceFiles(appContext, FILE_NAME)
+            false
         } catch (error: LinkageError) {
-            // Keystore-классы недоступны — хранилище через API не очистить.
-            // Файл при этом мог остаться на диске (например, от прошлой версии
-            // ОС), поэтому удаляем его и сообщаем реальный результат.
+            // Keystore-классы недоступны на старых прошивках.
+            false
+        }
+        if (cleared) {
+            true
+        } else {
+            // Хранилище через API не очистить: файл мог остаться на диске
+            // (например, от прошлой версии ОС) — удаляем и сообщаем реальный
+            // результат.
             deletePreferenceFiles(appContext, FILE_NAME)
         }
     }
 
     private companion object {
+        val accessLock = Any()
         const val FILE_NAME = "vidikon_credentials"
         const val KEY_LOGIN = "login"
         const val KEY_PASSWORD = "password"
