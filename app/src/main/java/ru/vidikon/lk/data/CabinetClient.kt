@@ -688,27 +688,21 @@ class CabinetClient {
             ?: throw IllegalStateException("Не удалось разобрать форму смены тарифа")
     }
 
-    /** POST step=4: планирует смену тарифа на выбранную дату. */
+    /**
+     * Планирует смену тарифа на выбранную дату. Сайт отправляет эту форму
+     * GET-ом (у формы нет method, только поля), без CSRF: повторяем точный
+     * запрос браузера, а не POST с телом.
+     */
     suspend fun submitTariffChange(vgid: String, tarid: String, date: String): String {
         val url = fullUrl("/api.php").newBuilder()
-            .addQueryParameter("r", "internet/tariffChanging")
-            .addQueryParameter("step", "3")
+            .addQueryParameter("params[4][changetime]", date)
+            .addQueryParameter("yt0", "Сменить")
+            .addQueryParameter("step", "4")
             .addQueryParameter("params[2][vgid]", vgid)
             .addQueryParameter("params[3][tarid]", tarid)
+            .addQueryParameter("r", "internet/tariffChanging")
             .build()
-        val page = submit(
-            url.toString(),
-            mapOf(
-                "language" to "ru",
-                "step" to "4",
-                "params[2][vgid]" to vgid,
-                "params[3][tarid]" to tarid,
-                "r" to "internet/tariffChanging",
-                "params[4][changetime]" to date,
-                "yt0" to "Сменить",
-            ),
-            referer = url.toString(),
-        )
+        val page = fetch(url.toString())
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
         // Форма смены всё ещё на странице или кабинет вернул ошибку текстом:
