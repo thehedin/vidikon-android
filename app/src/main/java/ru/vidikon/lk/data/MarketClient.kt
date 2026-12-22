@@ -54,6 +54,10 @@ class MarketClient(
         private const val API_VERSION = "5.291"
         private const val CLIENT_ID = "6287487"
 
+        /** Размер страницы VK API и предел страниц: каталог не грузится вечно. */
+        private const val PAGE_SIZE = 100
+        private const val MAX_PAGES = 10
+
         /** VK отдаёт токен и каталог только «браузерному» клиенту. */
         private const val BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -140,22 +144,54 @@ class MarketClient(
 
     // --- Сеть ---
 
-    /** Подборки каталога. */
-    suspend fun albums(): List<MarketAlbum> = callMethod(
-        "market.getAlbums",
-        mapOf("owner_id" to OWNER_ID, "count" to "20"),
-    ).let { parseAlbums(it) }
+    /**
+     * Подборки каталога. VK отдаёт их страницами: раньше с count=20 всё
+     * сверх двадцати подборок молча обрезалось.
+     */
+    suspend fun albums(): List<MarketAlbum> {
+        val result = mutableListOf<MarketAlbum>()
+        var offset = 0
+        repeat(MAX_PAGES) {
+            val body = callMethod(
+                "market.getAlbums",
+                mapOf(
+                    "owner_id" to OWNER_ID,
+                    "count" to PAGE_SIZE.toString(),
+                    "offset" to offset.toString(),
+                ),
+            )
+            val page = parseAlbums(body)
+            result += page
+            val rawCount = responseItems(body)?.size() ?: 0
+            if (rawCount < PAGE_SIZE) return result.distinctBy { it.id }
+            offset += PAGE_SIZE
+        }
+        return result.distinctBy { it.id }
+    }
 
-    /** Товары одной подборки. */
-    suspend fun products(albumId: String): List<MarketProduct> = callMethod(
-        "market.get",
-        mapOf(
-            "owner_id" to OWNER_ID,
-            "album_id" to albumId,
-            "count" to "50",
-            "fields" to "thumbs",
-        ),
-    ).let { parseProducts(it) }
+    /** Товары одной подборки (тоже постранично). */
+    suspend fun products(albumId: String): List<MarketProduct> {
+        val result = mutableListOf<MarketProduct>()
+        var offset = 0
+        repeat(MAX_PAGES) {
+            val body = callMethod(
+                "market.get",
+                mapOf(
+                    "owner_id" to OWNER_ID,
+                    "album_id" to albumId,
+                    "count" to PAGE_SIZE.toString(),
+                    "offset" to offset.toString(),
+                    "fields" to "thumbs",
+                ),
+            )
+            val page = parseProducts(body)
+            result += page
+            val rawCount = responseItems(body)?.size() ?: 0
+            if (rawCount < PAGE_SIZE) return result.distinctBy { it.id }
+            offset += PAGE_SIZE
+        }
+        return result.distinctBy { it.id }
+    }
 
     private suspend fun callMethod(method: String, params: Map<String, String>): String {
         val first = apiCall(method, params, anonymousToken())
