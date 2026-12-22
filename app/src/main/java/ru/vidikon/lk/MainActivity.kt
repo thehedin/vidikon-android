@@ -675,7 +675,9 @@ fun VidikonApp(
                     // круг-приветствие раскрывается прямо поверх него,
                     // как в референсе.
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (state.autoLoggingIn) {
+                        // Фон выбирается по источнику входа: autoLoggingIn к этому
+                        // моменту уже погашен, поэтому отдельный флаг.
+                        if (state.greetingFromAutoLogin) {
                             SplashView()
                         } else {
                             LoginScreen(
