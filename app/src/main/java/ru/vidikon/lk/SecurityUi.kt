@@ -776,6 +776,8 @@ private fun PinAuthDialog(
         },
         confirmButton = {
             TextButton(
+                // Пустое поле не отправляем: это не попытка ввода.
+                enabled = pin.isNotEmpty() && !busy,
                 onClick = {
                     if (busy) return@TextButton
                     busy = true

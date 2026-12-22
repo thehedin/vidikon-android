@@ -40,7 +40,12 @@ data class MarketProduct(
  * что выложено в маркете, то и видит приложение.
  */
 class MarketClient(
-    private val http: OkHttpClient = OkHttpClient(),
+    // Общий предел операции: без него зависший VK держит экран каталога вечно.
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+        .build(),
 ) {
     companion object {
         const val OWNER_ID = "-39755887"

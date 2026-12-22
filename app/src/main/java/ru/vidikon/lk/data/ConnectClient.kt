@@ -44,7 +44,12 @@ class AddressDb(val entries: Map<String, List<String>>) {
  * отвечает скриптом установки cookie — повторяем запрос с cookie вручную.
  */
 class ConnectClient(
-    private val http: OkHttpClient = OkHttpClient(),
+    // Общий предел операции: без него зависший сайт держит отправку вечно.
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+        .build(),
 ) {
     companion object {
         private const val AJAX_URL = "https://vidikon.tv/wp-admin/admin-ajax.php"

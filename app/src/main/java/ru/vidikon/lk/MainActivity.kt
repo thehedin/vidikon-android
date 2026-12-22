@@ -1345,7 +1345,17 @@ fun TariffConfirmContent(
     onCancel: () -> Unit,
 ) {
     val info = state.tariffChangeInfo
-    var date by rememberSaveable { mutableStateOf(info?.defaultDate.orEmpty()) }
+    var date by rememberSaveable { mutableStateOf("") }
+    var dateInitialized by rememberSaveable { mutableStateOf(false) }
+    // Форма приходит после первой композиции: дату по умолчанию ставим,
+    // когда она появилась, и не перетираем выбор пользователя.
+    LaunchedEffect(info?.defaultDate) {
+        val suggested = info?.defaultDate
+        if (!dateInitialized && !suggested.isNullOrBlank()) {
+            date = suggested
+            dateInitialized = true
+        }
+    }
     // Дата не раньше 1-го числа следующего месяца (как на сайте).
     val minMillis = remember { firstOfNextMonthUtcMillis() }
 
@@ -4459,7 +4469,11 @@ private fun PaymentGatewayScreen(
                             handleNavigation(url, mainFrame = true)
                     }
                     webViewRef.value = this
-                    loadUrl(url)
+                    // Только https: адрес шлюза уже проверен в кабинете,
+                    // здесь — последняя линия защиты.
+                    if (url.toUri().scheme?.equals("https", ignoreCase = true) == true) {
+                        loadUrl(url)
+                    }
                 }
             },
         )
@@ -4498,10 +4512,12 @@ private fun PaymentGatewayScreen(
                 destroy()
             }
             webViewRef.value = null
-            // Данные карты/сессии шлюза не должны пережить окно оплаты.
-            // Основную сессию кабинета это не задевает: она живёт в OkHttp.
+            // Данные карты/сессии шлюза не должны пережить окно оплаты:
+            // cookie, localStorage и IndexedDB. Основную сессию кабинета это
+            // не задевает: она живёт в OkHttp.
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
         }
     }
 }

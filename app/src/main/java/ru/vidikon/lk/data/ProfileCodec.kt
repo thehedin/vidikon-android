@@ -52,11 +52,13 @@ object ProfileCodec {
         val root = runCatching { JsonParser.parseString(raw) }.getOrNull() as? JsonObject
             ?: return null
         // Запись из более новой версии приложения читать нельзя: неизвестные
-        // поля потерялись бы при первой же перезаписи.
-        val version = runCatching {
-            root.get("version")?.takeIf { !it.isJsonNull }?.asInt
-        }.getOrNull()
-        if (version != null && version > VERSION) return null
+        // поля потерялись бы при первой же перезаписи. Невалидная версия
+        // тоже не доказывает совместимость; отсутствие поля — легаси-формат.
+        val versionElement = root.get("version")
+        if (versionElement != null && !versionElement.isJsonNull) {
+            val version = runCatching { versionElement.asInt }.getOrNull()
+            if (version == null || version <= 0 || version > VERSION) return null
+        }
         // Разбираем массив поэлементно: один повреждённый профиль не должен
         // обнулять весь список сохранённых абонентов.
         val array = runCatching { root.getAsJsonArray("profiles") }.getOrNull()
