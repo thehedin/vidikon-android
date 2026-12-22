@@ -467,8 +467,10 @@ fun SecurityContent(
     }
     val saveSetting: (() -> Boolean) -> Unit = { block ->
         if (!securityBusy) {
+            // Флаг ставим синхронно: два быстрых тапа до перерисовки иначе
+            // запустили бы две записи, и порядок результата не гарантирован.
+            securityBusy = true
             scope.launch {
-                securityBusy = true
                 try {
                     // NonCancellable: уход с вкладки отменяет scope, но уже
                     // начатая запись должна дойти до конца.

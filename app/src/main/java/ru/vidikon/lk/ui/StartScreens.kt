@@ -1179,9 +1179,13 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            dialContext.startActivity(
-                                Intent(Intent.ACTION_DIAL, "tel:+74912709709".toUri()),
-                            )
+                            // На устройстве без телефонного приложения
+                            // startActivity бросил бы ActivityNotFoundException.
+                            runCatching {
+                                dialContext.startActivity(
+                                    Intent(Intent.ACTION_DIAL, "tel:+74912709709".toUri()),
+                                )
+                            }
                         }
                         .padding(vertical = 4.dp),
                 )
@@ -1360,6 +1364,29 @@ private enum class StartScreen { WELCOME, LOGIN, LEAD, CHECK, MARKET_ALBUMS, MAR
 fun StartFlow(vm: VidikonViewModel, onLogin: (String, String) -> Unit) {
     var screen by rememberSaveable { mutableStateOf(StartScreen.WELCOME.name) }
     val current = runCatching { StartScreen.valueOf(screen) }.getOrDefault(StartScreen.WELCOME)
+
+    // Процесс мог быть убит на экране каталога: rememberSaveable вернул экран,
+    // а модель создана заново и данных в ней нет. Восстанавливаем один раз.
+    LaunchedEffect(Unit) {
+        when (current) {
+            StartScreen.MARKET_ALBUMS ->
+                if (vm.uiState.marketAlbums.isEmpty()) vm.openMarketAlbums()
+            // id подборки не переживает смерть процесса: вместо пустого
+            // экрана возвращаемся к списку подборок.
+            StartScreen.MARKET_PRODUCTS, StartScreen.MARKET_PRODUCT -> {
+                val lost = if (current == StartScreen.MARKET_PRODUCTS) {
+                    vm.uiState.marketProducts.isEmpty()
+                } else {
+                    vm.uiState.marketProduct == null
+                }
+                if (lost) {
+                    screen = StartScreen.MARKET_ALBUMS.name
+                    if (vm.uiState.marketAlbums.isEmpty()) vm.openMarketAlbums()
+                }
+            }
+            else -> Unit
+        }
+    }
 
     BackHandler(enabled = current != StartScreen.WELCOME) {
         when (current) {
