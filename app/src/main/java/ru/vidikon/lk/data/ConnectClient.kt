@@ -49,6 +49,13 @@ class ConnectClient(
     companion object {
         private const val AJAX_URL = "https://vidikon.tv/wp-admin/admin-ajax.php"
         private const val PAGE_URL = "https://vidikon.tv/internet/"
+
+        /**
+         * Антибот-челлендж хостинга Beget пропускает повторный запрос с этой
+         * cookie. Это не секрет: значение публично и нужно только для повтора
+         * после челленджа (первый запрос идёт без него).
+         */
+        private const val BEGET_CHALLENGE_COOKIE = "beget=begetok"
         private const val FORM_ACTION = "elementor_pro_forms_send_form"
 
         private const val BROWSER_UA =
@@ -240,7 +247,7 @@ class ConnectClient(
             .url(PAGE_URL)
             .header("User-Agent", BROWSER_UA)
             .header("Accept-Language", "ru,en;q=0.8")
-            .apply { if (begetCookie) header("Cookie", "beget=begetok") }
+            .apply { if (begetCookie) header("Cookie", BEGET_CHALLENGE_COOKIE) }
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw ConnectException("Сайт провайдера недоступен")
@@ -269,7 +276,7 @@ class ConnectClient(
             .url(AJAX_URL)
             .header("User-Agent", BROWSER_UA)
             .header("Referer", PAGE_URL)
-            .apply { if (begetCookie) header("Cookie", "beget=begetok") }
+            .apply { if (begetCookie) header("Cookie", BEGET_CHALLENGE_COOKIE) }
             .post(body)
             .build()
         http.newCall(request).execute().use { response ->
