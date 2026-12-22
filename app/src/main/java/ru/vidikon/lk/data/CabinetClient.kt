@@ -703,6 +703,8 @@ class CabinetClient {
         if (page.html.contains("changeTarBtn")) {
             throw IllegalStateException(errorText(page.html) ?: "Не удалось запланировать смену тарифа")
         }
+        // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
+        cachedDashboard = null
         return "Смена тарифного плана запланирована"
     }
 
@@ -997,11 +999,20 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
             }
             .build()
         http.newCall(request).execute().use { response ->
-            val html = response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
-            if (!response.isSuccessful) {
-                throw httpError(response.code, html, response.request.url.toString())
+            val finalUrl = response.request.url
+            // Переход на внешний шлюз: тело страницы оплаты нам не нужно
+            // (его откроет WebView), а скачивание могли задержать на минуты.
+            val gatewayPage = gatewayRedirect && response.isSuccessful &&
+                !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
+            val html = if (gatewayPage) {
+                ""
+            } else {
+                response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
             }
-            Page(html, response.request.url.toString())
+            if (!response.isSuccessful) {
+                throw httpError(response.code, html, finalUrl.toString())
+            }
+            Page(html, finalUrl.toString())
         }
     }
 

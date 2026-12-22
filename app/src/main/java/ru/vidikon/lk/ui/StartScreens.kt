@@ -77,6 +77,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius as GraphicsCornerRadius
@@ -1248,11 +1250,15 @@ private fun PickerField(label: String, value: String, enabled: Boolean, onClick:
             modifier = Modifier.fillMaxWidth(),
         )
         // Прозрачная зона тапа поверх поля: шит открывается кликом,
-        // а само поле не получает фокус клавиатуры.
+        // а само поле не получает фокус клавиатуры. Подпись для TalkBack
+        // задаём здесь же: у самой зоны своей семантики нет.
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(enabled = enabled, onClick = onClick),
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics {
+                    contentDescription = if (value.isBlank()) label else "$label: $value"
+                },
         )
     }
 }
