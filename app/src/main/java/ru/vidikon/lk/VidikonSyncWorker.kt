@@ -373,7 +373,16 @@ class VidikonSyncWorker(
             calendar.get(Calendar.MONTH) + 1,
         )
         val rents = dashboard.accounts.mapNotNull { account ->
-            parseMoney(account.rent)?.takeIf { it > 0 }?.let { rent -> account to rent }
+            val raw = account.rent
+            if (raw.isNullOrBlank()) return@mapNotNull null // услуга без абонплаты
+            val rent = parseMoney(raw)
+            if (rent == null || rent <= 0) {
+                // Абонплата не разобралась: сумму проверить нельзя, но и
+                // «всё списано» утверждать нельзя. Проверим в следующий раз,
+                // не ставя паузу до следующего месяца.
+                return
+            }
+            account to rent
         }
 
         // Держим метки только текущего месяца.
@@ -507,10 +516,16 @@ class VidikonSyncWorker(
             if (date.first != 1 || date.second != month || normalizeYear(date.third) != year) {
                 return@any false
             }
-            // Если сумма распознана — считаем оплатой только совпадающее/большее списание.
-            // Если сумму прочитать не удалось, всё равно считаем, что тариф списан 1-го числа.
-            val amount = parseMoney(payment.amount)
-            amount == null || amount >= rent * 0.9
+            // Пополнение 1-го числа не должно считаться списанием и глушить
+            // предупреждение о балансе на весь месяц.
+            val status = payment.status.orEmpty().lowercase()
+            if (listOf("зачисл", "поступ", "пополн").any { status.contains(it) }) {
+                return@any false
+            }
+            // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
+            // чем молчать месяц.
+            val amount = parseMoney(payment.amount) ?: return@any false
+            kotlin.math.abs(amount) + 0.005 >= rent * 0.9
         }
     }
 

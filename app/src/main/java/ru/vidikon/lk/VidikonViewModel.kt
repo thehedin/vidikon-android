@@ -277,6 +277,27 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     /** Номер последней загрузки: ответ старого периода не должен затирать новый. */
     private var loadGeneration = 0
 
+    /**
+     * Поколение сессии: инвалидирует операции на viewModelScope, которые
+     * пережили смену сессии или полный выход ( их нельзя отменить через
+     * sessionScope).
+     */
+    @Volatile
+    private var sessionEpoch = 0
+
+    /** Общий lock на запуск wipe и запись профилей. */
+    private val wipeWriteLock = Any()
+
+    private fun isWipeActive(): Boolean = WipeState.isPending(getApplication())
+
+    private fun isCurrent(epoch: Int): Boolean = epoch == sessionEpoch && !isWipeActive()
+
+    /** Запись профилей запрещена, пока активен или запускается wipe. */
+    private inline fun <T> writeIfNotWiping(block: () -> T): T? =
+        synchronized(wipeWriteLock) {
+            if (isWipeActive()) null else block()
+        }
+
     /** Сессия, которую нельзя терять при принудительной смене пароля. */
     private var sessionBackup: SessionBackup? = null
 
@@ -296,8 +317,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     fun initialize() {
         if (initialized) return
         initialized = true
+        val epoch = sessionEpoch
         viewModelScope.launch {
             val startup = withContext(Dispatchers.IO) { loadStartupState() }
+            if (!isCurrent(epoch)) return@launch
             // Состояние UI меняем только на главном потоке: запись прямо из
             // IO-потока гоняла бы с изменениями из главного.
             val saved = startup.profiles
@@ -389,7 +412,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * [StartupState.profiles] null — прерванный выход не удалось довести до
      * конца и маркер WipeState остался; читать профили и автовходиться нельзя.
      */
-    private fun loadStartupState(): StartupState {
+    private fun loadStartupState(): StartupState = synchronized(wipeWriteLock) {
         if (WipeState.isPending(getApplication())) {
             // Прошлый выход прервался. Сначала доводим очистку, иначе
             // migrateLegacyProfile() воскресит удалённый профиль из
@@ -404,7 +427,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             }
             return StartupState(loadProfiles(), wipeRecovered = true)
         }
-        return StartupState(loadProfiles())
+        StartupState(loadProfiles())
     }
 
     private fun loadProfiles(): ProfileState {
@@ -465,6 +488,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }
         // Флаг автовхода — синхронно, до launch: иначе между чтением профилей
         // и первым кадром корутины успевает отрисоваться стартовый флоу.
+        val epoch = sessionEpoch
         uiState = uiState.copy(autoLoggingIn = auto)
         sessionScope.launch {
             uiState = uiState.copy(
@@ -479,6 +503,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         val saved = withContext(Dispatchers.IO) {
                             saveProfileAfterLogin(login, password)
                         }
+                        if (!isCurrent(epoch)) return@launch
                         if (saved.activeFor(login) == null) {
                             // Вход выполнен, но профиль не сохранился (лимит или
                             // сбой записи). Привязывать эту сессию к старому
@@ -501,24 +526,31 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         if (!applySessionSuccess(login, password, result, saved)) {
                             uiState = uiState.copy(
                                 loading = false,
+                                autoLoggingIn = false,
                                 message = "Не удалось сохранить профиль после входа",
                             )
                         }
                     }
 
-                    is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
-                        loading = false,
-                        autoLoggingIn = false,
-                        sessionLogin = login,
-                        sessionPassword = password,
-                        pendingToken = result.pendingToken,
-                        passwordChangeForm = result.form,
-                        message = if (silent) null else result.form?.requirements,
-                    )
+                    is LoginResult.PasswordChangeRequired -> {
+                        if (!isCurrent(epoch)) return@launch
+                        uiState = uiState.copy(
+                            loading = false,
+                            autoLoggingIn = false,
+                            sessionLogin = login,
+                            sessionPassword = password,
+                            pendingToken = result.pendingToken,
+                            passwordChangeForm = result.form,
+                            message = if (silent) null else result.form?.requirements,
+                        )
+                    }
 
                     is LoginResult.Failure -> uiState = uiState.copy(
                         loading = false,
                         autoLoggingIn = false,
+                        // При отказе тихого входа снимаем флаг deep-link: иначе
+                        // onAppResumed остаётся заблокированным до перезапуска.
+                        notificationOpenPending = if (silent) false else uiState.notificationOpenPending,
                         message = if (silent) null else result.message,
                     )
                 }
@@ -530,6 +562,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 uiState = uiState.copy(
                     loading = false,
                     autoLoggingIn = false,
+                    notificationOpenPending = if (silent) false else uiState.notificationOpenPending,
                     message = if (silent) null else (
                         exception.message ?: "Не удалось подключиться к кабинету"
                         ),
@@ -552,6 +585,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             uiState = uiState.copy(message = "Нет активной сессии смены пароля")
             return
         }
+        val epoch = sessionEpoch
         sessionScope.launch {
             uiState = uiState.copy(loading = true, message = null)
             try {
@@ -561,6 +595,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         val saved = withContext(Dispatchers.IO) {
                             saveProfileAfterLogin(loginName, newPassword)
                         }
+                        if (!isCurrent(epoch)) return@launch
                         if (!applySessionSuccess(loginName, newPassword, result, saved)) {
                             // Пароль на сайте уже новый, а профиль сохранить или
                             // сделать активным не удалось. Сессия без профиля
@@ -1486,10 +1521,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val payments = readSession { repository.paymentHistory() }
                 synchronized(notificationStateLock) {
+                    // Пока шёл запрос, заявку могли уже закрыть (опрос,
+                    // воркер): не публикуем по ней устаревший «не зачислено».
+                    if (store.pendingPaymentStartedAt != startedAt) return@launch
                     val match = matchPendingPayment(
                         payments = payments,
                         seenKeys = store.seenPaymentKeys,
                         startedAt = startedAt,
+                        expectedSum = attemptSum,
                     )
                     if (match != null) {
                         credited = match
@@ -1551,14 +1590,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             while (isActive && uiState.paymentResult != null) {
                 delay(PAYMENT_POLL_INTERVAL_MS)
                 if (!isActive || uiState.paymentResult == null) break
+                // Абонента сменили или заявка просрочена: опрос больше не про неё.
+                if ((uiState.activeProfileId ?: LEGACY_PROFILE_ID) != profileId) break
+                if (System.currentTimeMillis() - startedAt >= PAYMENT_PENDING_TTL_MS) break
                 try {
                     val payments = readSession { repository.paymentHistory() }
                     var credited: Payment? = null
                     synchronized(notificationStateLock) {
+                        if (store.pendingPaymentStartedAt != startedAt) break
                         val match = matchPendingPayment(
                             payments = payments,
                             seenKeys = store.seenPaymentKeys,
                             startedAt = startedAt,
+                            expectedSum = store.pendingPaymentSum,
                         )
                         if (match != null) {
                             credited = match
@@ -1659,10 +1703,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 val payments = readSession { repository.paymentHistory() }
                 var credited: Payment? = null
                 synchronized(notificationStateLock) {
+                    if (store.pendingPaymentStartedAt != startedAt) return@launch
                     val match = matchPendingPayment(
                         payments = payments,
                         seenKeys = store.seenPaymentKeys,
                         startedAt = startedAt,
+                        expectedSum = store.pendingPaymentSum,
                     )
                     if (match != null) {
                         credited = match
@@ -1755,9 +1801,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             return false
         }
         // Чтение зашифрованного хранилища — только в фоне, не на главном потоке.
+        val epoch = sessionEpoch
         uiState = uiState.copy(profileBusy = true, profileMessage = null)
         viewModelScope.launch {
             val state = withContext(Dispatchers.IO) { profileStore.load() }
+            if (!isCurrent(epoch)) return@launch
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -1774,6 +1822,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 uiState = uiState.copy(profileBusy = false)
                 return@launch
             }
+            if (!isCurrent(epoch)) return@launch
             startProfileSession(target, silent = silent)
         }
         return true
@@ -1791,9 +1840,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             uiState = uiState.copy(profileMessage = "Введите логин и пароль")
             return
         }
+        val epoch = sessionEpoch
         uiState = uiState.copy(profileBusy = true, profileMessage = null)
         viewModelScope.launch {
             val state = withContext(Dispatchers.IO) { profileStore.load() }
+            if (!isCurrent(epoch)) return@launch
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -1827,6 +1878,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 login = cleanLogin,
                 password = password,
             )
+            if (!isCurrent(epoch)) return@launch
             startAddSession(temporary)
         }
     }
@@ -1843,9 +1895,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }
         // profileBusy здесь же сериализует параллельные удаления: два быстрых
         // тапа не могут откатить список профилей устаревшим состоянием.
+        val epoch = sessionEpoch
         uiState = uiState.copy(profileBusy = true, message = null, profileMessage = null)
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { profileStore.load() }
+            if (!isCurrent(epoch)) return@launch
             if (loaded == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -1854,7 +1908,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             if (id != loaded.activeId) {
-                val state = withContext(Dispatchers.IO) { profileStore.remove(id) }
+                val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }
                 if (state == null || state.profiles.any { it.id == id }) {
                     uiState = uiState.copy(
                         profileBusy = false,
@@ -1876,8 +1930,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
             // Удаляем активный профиль: старая сессия должна быть остановлена,
             // чтобы её запросы не применились к новому абоненту.
+            if (!isCurrent(epoch)) return@launch
             restartSessionScope()
-            val state = withContext(Dispatchers.IO) { profileStore.remove(id) }
+            val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }
             if (state == null || state.profiles.any { it.id == id }) {
                 // Запись не сохранилась — профиль остался, не выходим из него.
                 uiState = uiState.copy(
@@ -1895,6 +1950,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 finishSignOut(successMessage = "Профиль удалён")
                 return@launch
             }
+            // restartSessionScope() выше обновил поколение: проверяем только wipe.
+            if (isWipeActive()) return@launch
             when (val start = startSession(next)) {
                 is SessionStart.Ready -> {
                     commitNewSession(next, start.repository, start.result)
@@ -2110,21 +2167,23 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         result: LoginResult.Success,
     ) {
         val saved = withContext(Dispatchers.IO) {
-            val current = profileStore.state()
-            if (current.profiles.any { it.id == target.id }) {
-                val updated = profileStore.updatePassword(target.id, target.password)
-                val active = profileStore.setActive(target.id)
-                if (updated == null || !active) {
-                    return@withContext current.copy(activeId = null)
+            writeIfNotWiping {
+                val current = profileStore.state()
+                if (current.profiles.any { it.id == target.id }) {
+                    val updated = profileStore.updatePassword(target.id, target.password)
+                    val active = profileStore.setActive(target.id)
+                    if (updated == null || !active) {
+                        return@writeIfNotWiping current.copy(activeId = null)
+                    }
+                    profileStore.updateSnapshot(
+                        id = target.id,
+                        balance = result.balance?.balance,
+                        currency = result.balance?.currency,
+                    )
                 }
-                profileStore.updateSnapshot(
-                    id = target.id,
-                    balance = result.balance?.balance,
-                    currency = result.balance?.currency,
-                )
+                profileStore.state()
             }
-            profileStore.state()
-        }
+        } ?: return
         if (saved.activeFor(target.login) == null) {
             // Не подменяем текущую сессию, если активный профиль не записался.
             next.logout()
@@ -2159,7 +2218,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         result: LoginResult.Success,
         saved: ProfileState,
     ): Boolean {
-        if (saved.activeFor(login) == null) return false
+        if (isWipeActive() || saved.activeFor(login) == null) return false
         // Приветствие — только при переходе «нет сессии → сессия»; выставляем
         // синхронно с токеном, иначе кабинет успевает отрисоваться кадром ранее.
         val hadNoSession = uiState.token == null
@@ -2226,7 +2285,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         login: String,
         password: String,
         activate: Boolean = true,
-    ): ProfileState {
+    ): ProfileState = synchronized(wipeWriteLock) {
+        if (isWipeActive()) return@synchronized ProfileState()
         val state = profileStore.state()
         val normalized = ProfileRules.normalizeLogin(login)
         val existing = state.profiles.firstOrNull {
@@ -2249,12 +2309,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         if (savedId == null) {
             // Записать не удалось. При activate=true сбрасываем активный:
             // сессия не должна считаться привязанной к несохранённому профилю.
-            return if (activate) state.copy(activeId = null) else state
+            return@synchronized if (activate) state.copy(activeId = null) else state
         }
         if (activate && !profileStore.setActive(savedId)) {
-            return state.copy(activeId = null)
+            return@synchronized state.copy(activeId = null)
         }
-        return profileStore.state()
+        profileStore.state()
     }
 
     /** Снимок данных активного профиля для списка и уведомлений. */
@@ -2295,17 +2355,20 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             .firstOrNull()
             ?: sessionLogin
         val saved = withContext(Dispatchers.IO) {
-            profileStore.updateSnapshot(
-                id = activeId,
-                contract = contract,
-                address = connectionAddress ?: registrationAddress,
-                phone = profile.phone,
-                fio = profile.fio,
-                balance = dashboard.balance.balance,
-                currency = dashboard.balance.currency,
-            )
-            profileStore.state()
-        }
+            writeIfNotWiping {
+                profileStore.updateSnapshot(
+                    id = activeId,
+                    contract = contract,
+                    address = connectionAddress ?: registrationAddress,
+                    phone = profile.phone,
+                    fio = profile.fio,
+                    balance = dashboard.balance.balance,
+                    currency = dashboard.balance.currency,
+                )
+                profileStore.state()
+            }
+        } ?: return
+        if (isWipeActive()) return
         uiState = uiState.copy(
             savedProfiles = saved.profiles,
             activeProfileId = saved.activeId,
@@ -2376,15 +2439,32 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // Инвалидируем уже начатые загрузки, даже если они успели пережить
         // отмену корутины в момент сетевого ответа.
         loadGeneration++
-        // Корутины старого scope отменены и уже не снимут свои busy-флаги:
-        // например, вход, отменённый переключением профиля, навсегда оставлял
-        // loading=true, и экран входа висел до убийства процесса. profileBusy
-        // не трогаем: его выставляет вызывающий код для новой операции.
+        sessionEpoch++
+        // Все фоновые задачи старого scope отменены и уже не снимут свои
+        // busy-флаги: иначе tariff/connect/market/payment запирают UI (включая
+        // «Назад») до перезапуска процесса. profileBusy не трогаем: его
+        // выставляет вызывающий код для новой операции.
+        listOf(paymentJob, resultPollJob, voluntaryJob, tariffJob, marketJob, connectJob)
+            .forEach { it?.cancel() }
+        paymentJob = null
+        resultPollJob = null
+        voluntaryJob = null
+        tariffJob = null
+        marketJob = null
+        connectJob = null
         uiState = uiState.copy(
             loading = false,
+            autoLoggingIn = false,
             paymentBusy = false,
             passwordChangeBusy = false,
             voluntaryBusy = false,
+            tariffListBusy = false,
+            tariffChangeBusy = false,
+            marketAlbumsBusy = false,
+            marketProductsBusy = false,
+            leadBusy = false,
+            checkStreetsBusy = false,
+            checkBusy = false,
         )
         val previous = sessionScope
         sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -2393,12 +2473,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     private fun migrateLegacyProfile() {
         val legacy = credentialStore.load() ?: return
-        if (profileStore.state().profiles.isNotEmpty()) {
-            credentialStore.clear()
-            return
-        }
-        if (profileStore.migrateLegacy(legacy.first, legacy.second) != null) {
-            credentialStore.clear()
+        writeIfNotWiping {
+            if (profileStore.state().profiles.isNotEmpty()) {
+                credentialStore.clear()
+                return@writeIfNotWiping
+            }
+            if (profileStore.migrateLegacy(legacy.first, legacy.second) != null) {
+                credentialStore.clear()
+            }
         }
     }
 
@@ -2495,19 +2577,23 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // ViewModel/процесса, а следующий холодный старт завершит wipe. Если
         // маркер не записался, ничего ещё не изменилось — остаёмся в кабинете
         // с сообщением об ошибке, а не с восстановленным «мёртвым» token.
-        if (!WipeState.markPending(getApplication())) {
+        val marked = synchronized(wipeWriteLock) {
+            if (!WipeState.markPending(getApplication())) return@synchronized false
+            sessionBackup?.repository?.logout()
+            sessionBackup = null
+            vkPostsJob?.cancel()
+            vkPostsJob = null
+            restartSessionScope()
+            repository.logout()
+            repository = VidikonRepository()
+            true
+        }
+        if (!marked) {
             uiState = uiState.copy(
                 message = "Не удалось начать удаление данных. Попробуйте ещё раз.",
             )
             return
         }
-        sessionBackup?.repository?.logout()
-        sessionBackup = null
-        vkPostsJob?.cancel()
-        vkPostsJob = null
-        restartSessionScope()
-        repository.logout()
-        repository = VidikonRepository()
         // Сразу отвязываем сессию от UI, но экран входа не показываем, пока
         // хранилища не очищены: иначе можно успеть войти заново во время wipe.
         // wipePending держит вход закрытым и вплоть до перезапуска, если

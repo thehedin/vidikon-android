@@ -94,23 +94,12 @@ class PaymentCheckWorker(
                         }
                         val match = synchronized(notificationStateLock) {
                             if (WipeState.isPending(applicationContext)) return stillPending
-                            val found = matchPendingPayment(
+                            matchPendingPayment(
                                 payments = payments,
                                 seenKeys = state.seenPaymentKeys,
                                 startedAt = startedAt,
+                                expectedSum = state.pendingPaymentSum,
                             )
-                            if (found != null) {
-                                // Платёж появился в истории: помечаем его увиденным
-                                // для общего движка и гасим заявку.
-                                val known = payments.mapNotNull { paymentKey(it) }
-                                state.seenPaymentKeys =
-                                    (known + state.seenPaymentKeys).distinct()
-                                        .take(MAX_PAYMENT_KEYS_LIMIT)
-                                        .toSet()
-                                state.pendingPaymentSum = null
-                                state.pendingPaymentStartedAt = 0L
-                            }
-                            found
                         }
                         if (match != null) {
                             // Уведомление — ответ на действие самого пользователя:
@@ -138,6 +127,19 @@ class PaymentCheckWorker(
                                         currency = dashboard.balance.currency,
                                     )
                                 }
+                            }
+                            // Заявку гасим только после показа уведомления:
+                            // падение между этими шагами не должно терять
+                            // сообщение о зачислении (повтор заменит то же
+                            // уведомление, а не создаст второе).
+                            synchronized(notificationStateLock) {
+                                val known = payments.mapNotNull { paymentKey(it) }
+                                state.seenPaymentKeys =
+                                    (known + state.seenPaymentKeys).distinct()
+                                        .take(MAX_PAYMENT_KEYS_LIMIT)
+                                        .toSet()
+                                state.pendingPaymentSum = null
+                                state.pendingPaymentStartedAt = 0L
                             }
                         } else {
                             stillPending = true
@@ -206,30 +208,52 @@ class PaymentCheckWorker(
 }
 
 /**
- * Находит в истории платёж, закрывающий заявку: первую запись, которой ещё
- * не было в увиденных и появившуюся не раньше отправки на шлюз. Сумма может
- * отличаться — на странице шлюза её можно изменить, поэтому сопоставляем
- * «самая старая новая запись ↔ самая старая заявка».
+ * Находит в истории платёж, закрывающий заявку: запись, которой ещё не было
+ * в увиденных, с не отменённым статусом и датой не раньше отправки на шлюз.
+ * Сумма может отличаться — на странице шлюза её можно изменить, поэтому при
+ * равных днях предпочитаем совпадение суммы, а не произвольную запись.
  */
 internal fun matchPendingPayment(
     payments: List<Payment>,
     seenKeys: Set<String>,
     startedAt: Long,
+    expectedSum: String? = null,
 ): Payment? {
     val calendar = Calendar.getInstance()
     calendar.timeInMillis = startedAt
     val attemptDay = calendar.get(Calendar.YEAR) * 10_000 +
         (calendar.get(Calendar.MONTH) + 1) * 100 +
         calendar.get(Calendar.DAY_OF_MONTH)
+    val expectedAmount = parseMoney(expectedSum)
     return payments
         .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
         .distinctBy { it.first }
         .filter { (key, payment) ->
-            key !in seenKeys &&
-                (paymentDayNumber(payment) == 0 || paymentDayNumber(payment) >= attemptDay)
-        }
-        .minByOrNull { (_, payment) ->
+            // Нечитаемая дата не доказывает зачисление после отправки на
+            // шлюз: такую запись тихо покажет общее уведомление о платеже.
             val day = paymentDayNumber(payment)
-            if (day == 0) Int.MAX_VALUE else day
-        }?.second
+            key !in seenKeys && day != 0 && day >= attemptDay &&
+                paymentIsCredited(payment.status)
+        }
+        .minWithOrNull(
+            compareBy<Pair<String, Payment>> {
+                val amount = parseMoney(it.second.amount)
+                if (expectedAmount != null && amount != null && amount == expectedAmount) 0 else 1
+            }
+                .thenBy { paymentDayNumber(it.second) }
+                // Один день и ключ: самая старая запись по номеру платежа.
+                .thenBy { it.second.paymentId?.trim()?.toLongOrNull() ?: Long.MAX_VALUE },
+        )?.second
+}
+
+/**
+ * Статус записи не говорит об отказе/отмене. Пустой или неизвестный статус
+ * не отбрасываем: лучше не показать ложное зачисление, чем потерять реальный
+ * платёж.
+ */
+internal fun paymentIsCredited(status: String?): Boolean {
+    val value = status?.trim()?.lowercase().orEmpty()
+    if (value.isEmpty()) return true
+    return listOf("отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен", "возврат")
+        .none { value.contains(it) }
 }
