@@ -1478,8 +1478,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun rememberPendingPayment(sum: String) {
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
-        store.pendingPaymentSum = sum.trim()
-        store.pendingPaymentStartedAt = System.currentTimeMillis()
+        // Под тем же lock, что и wipe: иначе заявка могла записаться уже
+        // после очистки данных и пережить полный выход.
+        synchronized(notificationStateLock) {
+            store.pendingPaymentSum = sum.trim()
+            store.pendingPaymentStartedAt = System.currentTimeMillis()
+        }
         // Новая заявка — экран результата снова можно показывать.
         resultDismissed = false
         // Если приложение закроют до проверки при возвращении, догонит воркер.
@@ -1518,6 +1522,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         val store = NotificationStateStore(getApplication(), profileId)
         val startedAt = store.pendingPaymentStartedAt
         if (startedAt == 0L) return
+        if (System.currentTimeMillis() - startedAt >= PAYMENT_PENDING_TTL_MS) {
+            // Срок истёк: не показываем «не зачислено» и не запускаем опрос.
+            synchronized(notificationStateLock) {
+                if (store.pendingPaymentStartedAt == startedAt) {
+                    store.pendingPaymentSum = null
+                    store.pendingPaymentStartedAt = 0L
+                }
+            }
+            return
+        }
         val attemptSum = store.pendingPaymentSum
         creditCheckJob = sessionScope.launch {
             var credited: Payment? = null
@@ -1635,13 +1649,17 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                                 balance = balanceText,
                             ),
                         )
-                        AppNotifications.showPaymentCredited(
-                            context = getApplication(),
-                            profileId = profileId,
-                            contract = profile?.contract ?: profileId,
-                            address = profile?.address,
-                            amount = parseMoney(credited?.amount) ?: 0.0,
-                        )
+                        // Категория «Новые платежи» на зачисление не влияет, но
+                        // общий переключатель уведомлений выключает всё.
+                        if (NotificationStateStore(getApplication()).preferences().master) {
+                            AppNotifications.showPaymentCredited(
+                                context = getApplication(),
+                                profileId = profileId,
+                                contract = profile?.contract ?: profileId,
+                                address = profile?.address,
+                                amount = parseMoney(credited?.amount) ?: 0.0,
+                            )
+                        }
                         break
                     }
                 } catch (exception: SessionExpiredException) {
@@ -1734,13 +1752,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         accounts = dashboard.accounts,
                     )
                     val profile = uiState.activeProfile
-                    AppNotifications.showPaymentCredited(
-                        context = getApplication(),
-                        profileId = profileId,
-                        contract = profile?.contract ?: profileId,
-                        address = profile?.address,
-                        amount = parseMoney(credited?.amount) ?: 0.0,
-                    )
+                    if (NotificationStateStore(getApplication()).preferences().master) {
+                        AppNotifications.showPaymentCredited(
+                            context = getApplication(),
+                            profileId = profileId,
+                            contract = profile?.contract ?: profileId,
+                            address = profile?.address,
+                            amount = parseMoney(credited?.amount) ?: 0.0,
+                        )
+                    }
                 }
             } catch (exception: SessionExpiredException) {
                 // Тихая проверка не должна ронять сессию: воркер повторит.
@@ -2226,7 +2246,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         result: LoginResult.Success,
         saved: ProfileState,
     ): Boolean {
-        if (isWipeActive() || saved.activeFor(login) == null) return false
+        if (isWipeActive() || saved.activeFor(login) == null) {
+            // Не оставляем экран в busy: иначе он замирает до перезапуска,
+            // особенно если вызывающий проигнорировал false.
+            uiState = uiState.copy(
+                loading = false,
+                profileBusy = false,
+                autoLoggingIn = false,
+            )
+            return false
+        }
         // Приветствие — только при переходе «нет сессии → сессия»; выставляем
         // синхронно с токеном, иначе кабинет успевает отрисоваться кадром ранее.
         val hadNoSession = uiState.token == null
@@ -2235,6 +2264,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         sessionBackup = null
         uiState = uiState.copy(
             loading = false,
+            autoLoggingIn = false,
             profileBusy = false,
             // Профили уже прочитаны: например, для перехода из уведомления
             // к абоненту после выхода и повторного входа без смерти процесса.
