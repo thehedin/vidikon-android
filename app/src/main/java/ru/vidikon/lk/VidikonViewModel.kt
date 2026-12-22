@@ -498,7 +498,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             )
                             return@launch
                         }
-                        applySessionSuccess(login, password, result, saved)
+                        if (!applySessionSuccess(login, password, result, saved)) {
+                            uiState = uiState.copy(
+                                loading = false,
+                                message = "Не удалось сохранить профиль после входа",
+                            )
+                        }
                     }
 
                     is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
@@ -641,7 +646,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     val saved = withContext(Dispatchers.IO) {
                         saveProfileAfterLogin(login, password)
                     }
-                    applySessionSuccess(login, password, continued, saved)
+                    if (!applySessionSuccess(login, password, continued, saved)) {
+                        uiState = uiState.copy(
+                            loading = false,
+                            message = "Не удалось сохранить профиль после входа",
+                        )
+                    }
                     return@launch
                 }
 
@@ -1419,6 +1429,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }.also { paymentJob = it }
     }
 
+    private fun clearPendingPayment(profileId: String) {
+        val store = NotificationStateStore(getApplication(), profileId)
+        synchronized(notificationStateLock) {
+            store.pendingPaymentSum = null
+            store.pendingPaymentStartedAt = 0L
+        }
+    }
+
     /** Заявка ждёт зачисления: сумма и время отправки хранятся в состоянии абонента. */
     private fun rememberPendingPayment(sum: String) {
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
@@ -1427,6 +1445,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         store.pendingPaymentStartedAt = System.currentTimeMillis()
         // Новая заявка — экран результата снова можно показывать.
         resultDismissed = false
+        // Если приложение закроют до проверки при возвращении, догонит воркер.
+        PaymentCheckWorker.start(getApplication())
     }
 
     /**
@@ -1441,7 +1461,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      */
     fun paymentWindowClosed(progressed: Boolean) {
         uiState = uiState.copy(paymentGatewayUrl = null)
-        if (!progressed) return
+        if (!progressed) {
+            clearPendingPayment(uiState.activeProfileId ?: LEGACY_PROFILE_ID)
+            return
+        }
         checkPendingCredit()
     }
 
