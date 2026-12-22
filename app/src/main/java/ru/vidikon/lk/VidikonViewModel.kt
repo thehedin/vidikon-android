@@ -226,6 +226,8 @@ data class UiState(
     /** Показывать приветствие по имени: ставится синхронно с токеном при
      *  переходе «нет сессии → сессия», гасится по завершении анимации. */
     val greetingActive: Boolean = false,
+    /** Приветствие после автовхода: под ним сплэш, а не экран логина. */
+    val greetingFromAutoLogin: Boolean = false,
     /** Прерванный в прошлый раз выход доведён до конца: PIN мог быть снят. */
     val wipeRecovered: Boolean = false,
     /**
@@ -2267,6 +2269,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // Приветствие — только при переходе «нет сессии → сессия»; выставляем
         // синхронно с токеном, иначе кабинет успевает отрисоваться кадром ранее.
         val hadNoSession = uiState.token == null
+        // Фон приветствия зависит от того, откуда пришёл вход: после автовхода
+        // под ним сплэш, после ручного — экран логина. Сам autoLoggingIn при
+        // успехе гасится, поэтому запоминаем его отдельно.
+        val greetingFromAuto = uiState.autoLoggingIn
         // Новая сессия подтверждена — сохранённая прежняя больше не нужна.
         sessionBackup?.repository?.logout()
         sessionBackup = null
@@ -2279,6 +2285,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             profilesLoaded = true,
             token = result.token,
             greetingActive = hadNoSession,
+            greetingFromAutoLogin = hadNoSession && greetingFromAuto,
             balance = result.balance,
             accounts = result.accounts,
             payments = emptyList(),
@@ -2589,7 +2596,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     /** Приветствие отыграно — открываем кабинет. */
     fun dismissGreeting() {
-        uiState = uiState.copy(greetingActive = false)
+        uiState = uiState.copy(greetingActive = false, greetingFromAutoLogin = false)
     }
 
     /** Экран входа после неудачного автовхода: профили и их снимки сохраняются. */
