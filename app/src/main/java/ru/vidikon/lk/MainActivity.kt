@@ -380,8 +380,14 @@ class MainActivity : FragmentActivity() {
     private fun applyNotificationIntent(intent: Intent) {
         val tabExtra = intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB)
             ?: return // обычный запуск с лаунчера — не deep-link
+        val profileExtra = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+        // Extra одноразовый: поворот экрана не должен повторно применять
+        // старую навигацию из уведомления (после смерти процесса система
+        // отдаёт исходный intent заново — это нужный случай).
+        intent.removeExtra(AppNotifications.EXTRA_OPEN_TAB)
+        intent.removeExtra(AppNotifications.EXTRA_PROFILE_ID)
         requestedTab.value = AppNotifications.tabFromExtra(tabExtra)
-        requestedProfileId.value = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+        requestedProfileId.value = profileExtra
         vm.beginNotificationOpen()
     }
 
@@ -1713,7 +1719,7 @@ fun HomeScreen(
     var loadAttemptedFor by remember { mutableStateOf<HomeSubScreen?>(null) }
     // Каталог открыт с экрана смены тарифа («подбором тарифов»): «Назад»
     // из подборок вернёт туда же, а не на вкладку «Услуги».
-    var marketFromTariff by remember { mutableStateOf(false) }
+    var marketFromTariff by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(
         subScreen,
         state.loading,
@@ -1734,6 +1740,24 @@ fun HomeScreen(
             return@LaunchedEffect
         }
         if (loadAttemptedFor == target) return@LaunchedEffect
+        // После смерти процесса id подборки не сохранился: пустой список или
+        // карточку восстановить нельзя. Возвращаемся к подборкам, а не
+        // показываем пустой экран. Ошибка (message != null) остаётся на экране
+        // с кнопкой «Повторить».
+        val lostMarketData =
+            (target == HomeSubScreen.MARKET_PRODUCTS &&
+                state.marketProducts.isEmpty() &&
+                !state.marketProductsBusy &&
+                state.marketProductsMessage == null) ||
+                (target == HomeSubScreen.MARKET_PRODUCT &&
+                    state.marketProduct == null &&
+                    !state.marketProductsBusy)
+        if (lostMarketData) {
+            subScreen = HomeSubScreen.MARKET_ALBUMS
+            loadAttemptedFor = HomeSubScreen.MARKET_ALBUMS
+            if (state.marketAlbums.isEmpty()) vm.openMarketAlbums()
+            return@LaunchedEffect
+        }
         val busy = when (target) {
             HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
             HomeSubScreen.PASSWORD -> state.passwordChangeBusy
@@ -4491,6 +4515,8 @@ private fun PaymentResultScreen(
     result: PaymentResult,
     onClose: () -> Unit,
 ) {
+    // Системный «Назад» должен закрыть экран итога, а не всё приложение.
+    BackHandler { onClose() }
     Box(
         modifier = Modifier
             .fillMaxSize()
