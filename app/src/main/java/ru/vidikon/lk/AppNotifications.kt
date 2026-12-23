@@ -181,7 +181,7 @@ object AppNotifications {
     }
 
     private fun profileNotificationId(profileId: String, base: Int): Int =
-        base + (profileId.hashCode() and 0x7fffffff) % ID_RANGE
+        base + stableProfileSlot(profileId)
 
     /** Проверяем и разрешение на уведомления, и конкретный канал. */
     private fun canShow(context: Context, channel: String): Boolean {
@@ -281,4 +281,13 @@ object AppNotifications {
         }
         return shown
     }
+}
+
+internal fun stableProfileSlot(profileId: String, range: Int = 1_000_000): Int {
+    var hash = 0x811c9dc5.toInt()
+    profileId.forEach { ch ->
+        hash = hash xor ch.code
+        hash *= 0x01000193
+    }
+    return (hash and 0x7fffffff) % range
 }

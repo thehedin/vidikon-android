@@ -90,8 +90,16 @@ class VkClient {
         if (vkPageLooksLikeChallenge(html)) {
             throw IOException("ВКонтакте запросил проверку. Откройте страницу сообщества позже.")
         }
-        resolveLinks(parseWallPosts(html, limit))
+        val posts = parseWallPosts(html, limit)
+        // Страница 200 без стены — не «новостей нет», а сбой выдачи.
+        if (posts.isEmpty() && !vkWallCachePresent(html)) {
+            throw IOException("ВКонтакте не отдал ленту сообщества.")
+        }
+        resolveLinks(posts)
     }
+
+    internal fun vkWallCachePresent(html: String): Boolean =
+        html.contains("\"apiPrefetchCache\"") && html.contains("wall.get")
 
     /** Капча или антибот ВК на ответе 200 без apiPrefetchCache. */
     internal fun vkPageLooksLikeChallenge(html: String): Boolean {
