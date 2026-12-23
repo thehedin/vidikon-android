@@ -1673,16 +1673,22 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                                 balance = balanceText,
                             ),
                         )
-                        // Категория «Новые платежи» на зачисление не влияет, но
-                        // общий переключатель уведомлений выключает всё.
-                        if (NotificationStateStore(getApplication()).preferences().master) {
-                            AppNotifications.showPaymentCredited(
-                                context = getApplication(),
-                                profileId = profileId,
-                                contract = profile?.contract ?: profileId,
-                                address = profile?.address,
-                                amount = parseMoney(credited?.amount),
-                            )
+                        // Показ под тем же lock, что и wipe: иначе уведомление
+                        // могло появиться после очистки данных абонента.
+                        synchronized(notificationStateLock) {
+                            // Категория «Новые платежи» на зачисление не влияет,
+                            // но общий переключатель выключает всё.
+                            if (!WipeState.isPending(getApplication()) &&
+                                NotificationStateStore(getApplication()).preferences().master
+                            ) {
+                                AppNotifications.showPaymentCredited(
+                                    context = getApplication(),
+                                    profileId = profileId,
+                                    contract = profile?.contract ?: profileId,
+                                    address = profile?.address,
+                                    amount = parseMoney(credited?.amount),
+                                )
+                            }
                         }
                         break
                     }
@@ -1779,14 +1785,18 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         accounts = dashboard.accounts,
                     )
                     val profile = uiState.activeProfile
-                    if (NotificationStateStore(getApplication()).preferences().master) {
-                        AppNotifications.showPaymentCredited(
-                            context = getApplication(),
-                            profileId = profileId,
-                            contract = profile?.contract ?: profileId,
-                            address = profile?.address,
-                            amount = parseMoney(credited?.amount),
-                        )
+                    synchronized(notificationStateLock) {
+                        if (!WipeState.isPending(getApplication()) &&
+                            NotificationStateStore(getApplication()).preferences().master
+                        ) {
+                            AppNotifications.showPaymentCredited(
+                                context = getApplication(),
+                                profileId = profileId,
+                                contract = profile?.contract ?: profileId,
+                                address = profile?.address,
+                                amount = parseMoney(credited?.amount),
+                            )
+                        }
                     }
                 }
             } catch (exception: SessionExpiredException) {
