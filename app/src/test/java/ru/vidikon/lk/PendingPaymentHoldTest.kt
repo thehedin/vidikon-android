@@ -27,7 +27,12 @@ class PendingPaymentHoldTest {
     @Test
     fun `periodic merge does not mark the pending payment seen`() {
         val payments = listOf(payment("7"))
-        val hold = holdPendingPaymentKey(payments, seenKeys = emptySet(), startedAt = startedAt)
+        val hold = holdPendingPaymentKey(
+            payments,
+            seenKeys = emptySet(),
+            startedAt = startedAt,
+            now = startedAt + 1_000L,
+        )
         assertEquals("id:7", hold)
         val merged = mergeSeenPaymentKeys(listOf("id:7", "id:1"), seen = setOf("id:1"), holdKey = hold)
         assertFalse("id:7" in merged)
@@ -41,7 +46,7 @@ class PendingPaymentHoldTest {
 
     @Test
     fun `without a pending request keys are marked seen as before`() {
-        assertNull(holdPendingPaymentKey(listOf(payment("7")), emptySet(), startedAt = 0L))
+        assertNull(holdPendingPaymentKey(listOf(payment("7")), emptySet(), startedAt = 0L, now = startedAt))
         val merged = mergeSeenPaymentKeys(listOf("id:7"), seen = emptySet(), holdKey = null)
         assertTrue("id:7" in merged)
     }
@@ -54,7 +59,12 @@ class PendingPaymentHoldTest {
             status = "В обработке",
             paymentId = "7",
         )
-        val hold = holdPendingPaymentKey(listOf(processing), seenKeys = emptySet(), startedAt = startedAt)
+        val hold = holdPendingPaymentKey(
+            listOf(processing),
+            seenKeys = emptySet(),
+            startedAt = startedAt,
+            now = startedAt + 1_000L,
+        )
         assertEquals("id:7", hold)
         assertNull(matchPendingPayment(listOf(processing), emptySet(), startedAt))
     }
