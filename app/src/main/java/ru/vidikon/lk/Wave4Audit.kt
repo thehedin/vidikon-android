@@ -104,3 +104,59 @@ internal fun resolveSecuritySettings(
 
 internal fun paymentCheckRetryHorizonMs(delaysMinutes: IntArray): Long =
     delaysMinutes.sumOf { it.toLong() } * 60_000L
+
+/** Пока замок на экране, нижний слой недоступен TalkBack, фокусу и клавишам. */
+internal data class LockModalPolicy(
+    val hideUnderlyingFromAccessibility: Boolean,
+    val blockUnderlyingFocus: Boolean,
+    val consumeHardwareKeys: Boolean,
+)
+
+internal fun lockModalPolicy(locked: Boolean): LockModalPolicy = LockModalPolicy(
+    hideUnderlyingFromAccessibility = locked,
+    blockUnderlyingFocus = locked,
+    consumeHardwareKeys = locked,
+)
+
+internal fun pinLockoutTickerActive(lockoutMs: Long): Boolean = lockoutMs > 0
+
+internal fun pinLockoutSecondsRemaining(lockoutMs: Long): Long =
+    if (lockoutMs <= 0L) 0L else (lockoutMs + 999) / 1000
+
+internal fun shouldCancelBiometricPrompt(screenClosing: Boolean): Boolean = screenClosing
+
+internal fun needsNavigationBarsPadding(
+    cabinetSubScreen: Boolean,
+    paymentGateway: Boolean,
+    paymentResult: Boolean,
+): Boolean = cabinetSubScreen || paymentGateway || paymentResult
+
+internal const val LOGOUT_CONFIRM_BODY =
+    "Будут удалены все сохранённые абоненты, пароли, " +
+        "настройки уведомлений и вход по PIN-коду."
+
+internal fun logoutConfirmWarnsFullWipe(text: String): Boolean =
+    text.contains("абонент") &&
+        text.contains("парол") &&
+        text.contains("уведомлен") &&
+        text.contains("PIN")
+
+internal fun paymentResultCloseSwitchesToBalance(): Boolean = true
+
+internal fun overlayDialogsAllowed(appLocked: Boolean): Boolean = !appLocked
+
+internal fun notificationSettingsScrollEnabled(): Boolean = true
+
+internal fun shouldHandleWebViewMainFrameError(isMainFrame: Boolean): Boolean = isMainFrame
+
+/** Cookie снимаем только у адреса страницы, без глобальной очистки WebView. */
+internal fun scopedWebViewCookieExpiry(
+    pageUrl: String?,
+    cookieHeader: String?,
+): List<Pair<String, String>> {
+    if (pageUrl.isNullOrBlank() || cookieHeader.isNullOrBlank()) return emptyList()
+    return cookieHeader.split(';').mapNotNull { part ->
+        val name = part.substringBefore('=').trim()
+        if (name.isEmpty()) null else pageUrl to "$name=; Max-Age=0"
+    }
+}

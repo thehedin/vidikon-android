@@ -103,17 +103,21 @@ fun AppLockScreen(
         focusManager.clearFocus(force = true)
         lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
     }
-    LaunchedEffect(lockoutMs > 0) {
-        while (lockoutMs > 0) {
+    LaunchedEffect(pinLockoutTickerActive(lockoutMs)) {
+        while (pinLockoutTickerActive(lockoutMs)) {
             kotlinx.coroutines.delay(500)
             lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
-            if (lockoutMs > 0) {
-                message = "Слишком много попыток. Повторите через ${(lockoutMs + 999) / 1000} с"
+            if (pinLockoutTickerActive(lockoutMs)) {
+                message = "Слишком много попыток. Повторите через ${pinLockoutSecondsRemaining(lockoutMs)} с"
             }
         }
     }
     DisposableEffect(Unit) {
-        onDispose { cancelBiometricPrompt(biometricPrompt) }
+        onDispose {
+            if (shouldCancelBiometricPrompt(screenClosing = true)) {
+                cancelBiometricPrompt(biometricPrompt)
+            }
+        }
     }
 
     val biometricReady = remember {
@@ -148,8 +152,8 @@ fun AppLockScreen(
                 } else {
                     // После серии ошибок проверка приостановлена: честно говорим
                     // сколько ждать, иначе верный PIN выглядит «неверным».
-                    message = if (waitMs > 0) {
-                        "Слишком много попыток. Повторите через ${(waitMs + 999) / 1000} с"
+                    message = if (pinLockoutTickerActive(waitMs)) {
+                        "Слишком много попыток. Повторите через ${pinLockoutSecondsRemaining(waitMs)} с"
                     } else {
                         "Неверный PIN-код"
                     }
@@ -179,7 +183,7 @@ fun AppLockScreen(
                     }
                 }
             }
-            .onPreviewKeyEvent { true }
+            .onPreviewKeyEvent { lockModalPolicy(locked = true).consumeHardwareKeys }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
@@ -341,7 +345,7 @@ private fun SecurityStorageCorruptedScreen(
                     }
                 }
             }
-            .onPreviewKeyEvent { true }
+            .onPreviewKeyEvent { lockModalPolicy(locked = true).consumeHardwareKeys }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
@@ -487,16 +491,17 @@ private fun cancelBiometricPrompt(prompt: BiometricPrompt?) {
 }
 
 /** Пока замок на экране, нижний интерфейс не должен быть доступен TalkBack и фокусу. */
-internal fun Modifier.lockHidesUnderlyingUi(locked: Boolean): Modifier =
-    if (!locked) {
-        this
-    } else {
-        this
-            .semantics {
-                invisibleToUser()
-            }
-            .focusProperties { canFocus = false }
+internal fun Modifier.lockHidesUnderlyingUi(locked: Boolean): Modifier {
+    val policy = lockModalPolicy(locked)
+    if (!policy.hideUnderlyingFromAccessibility && !policy.blockUnderlyingFocus) {
+        return this
     }
+    return this
+        .semantics {
+            if (policy.hideUnderlyingFromAccessibility) invisibleToUser()
+        }
+        .focusProperties { canFocus = !policy.blockUnderlyingFocus }
+}
 
 private enum class SecurityDialog {
     ENABLE, AUTH_DISABLE, AUTH_CHANGE_PIN, SET_NEW_PIN, WIPE
@@ -515,7 +520,7 @@ fun SecurityContent(
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<SecurityDialog?>(null) }
     LaunchedEffect(appLocked) {
-        if (appLocked) dialog = null
+        if (!overlayDialogsAllowed(appLocked)) dialog = null
     }
     // Сбой записи в EncryptedSharedPreferences/Keystore должен быть виден:
     // иначе настройка молча не сохраняется и переключатель «врёт».
@@ -793,14 +798,18 @@ private fun PinAuthDialog(
     LaunchedEffect(Unit) {
         lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
     }
-    LaunchedEffect(lockoutMs > 0) {
-        while (lockoutMs > 0) {
+    LaunchedEffect(pinLockoutTickerActive(lockoutMs)) {
+        while (pinLockoutTickerActive(lockoutMs)) {
             kotlinx.coroutines.delay(500)
             lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
         }
     }
     DisposableEffect(Unit) {
-        onDispose { cancelBiometricPrompt(biometricPrompt) }
+        onDispose {
+            if (shouldCancelBiometricPrompt(screenClosing = true)) {
+                cancelBiometricPrompt(biometricPrompt)
+            }
+        }
     }
 
     AlertDialog(
@@ -810,7 +819,7 @@ private fun PinAuthDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (lockoutMs > 0) {
                     Text(
-                        text = "Слишком много попыток. Повторите через ${(lockoutMs + 999) / 1000} с",
+                        text = "Слишком много попыток. Повторите через ${pinLockoutSecondsRemaining(lockoutMs)} с",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -878,7 +887,7 @@ private fun PinAuthDialog(
                             // Как на экране замка: после серии ошибок честно
                             // показываем паузу, иначе верный PIN выглядит неверным.
                             error = if (waitMs > 0) {
-                                "Слишком много попыток. Повторите через ${(waitMs + 999) / 1000} с"
+                                "Слишком много попыток. Повторите через ${pinLockoutSecondsRemaining(waitMs)} с"
                             } else {
                                 "Неверный PIN-код"
                             }

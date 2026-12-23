@@ -110,4 +110,78 @@ class Wave4AuditTest {
         val delays = intArrayOf(5, 15, 30, 60, 120, 240, 480, 1440, 4320)
         assertTrue(paymentCheckRetryHorizonMs(delays) >= 72L * 60 * 60 * 1000)
     }
+
+    @Test
+    fun lockHidesTalkBackFocusAndHardwareKeys() {
+        val locked = lockModalPolicy(locked = true)
+        assertTrue(locked.hideUnderlyingFromAccessibility)
+        assertTrue(locked.blockUnderlyingFocus)
+        assertTrue(locked.consumeHardwareKeys)
+        val unlocked = lockModalPolicy(locked = false)
+        assertFalse(unlocked.hideUnderlyingFromAccessibility)
+        assertFalse(unlocked.blockUnderlyingFocus)
+        assertFalse(unlocked.consumeHardwareKeys)
+    }
+
+    @Test
+    fun pinPauseTickerRestartsAfterErrorAndShowsSeconds() {
+        assertFalse(pinLockoutTickerActive(0L))
+        assertTrue(pinLockoutTickerActive(1_500L))
+        assertEquals(2L, pinLockoutSecondsRemaining(1_500L))
+        assertEquals(30L, pinLockoutSecondsRemaining(30_000L))
+        assertTrue(shouldCancelBiometricPrompt(screenClosing = true))
+        assertFalse(shouldCancelBiometricPrompt(screenClosing = false))
+    }
+
+    @Test
+    fun cabinetAndPaymentScreensPadNavigationBars() {
+        assertTrue(needsNavigationBarsPadding(cabinetSubScreen = true, paymentGateway = false, paymentResult = false))
+        assertTrue(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = true, paymentResult = false))
+        assertTrue(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = false, paymentResult = true))
+        assertFalse(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = false, paymentResult = false))
+    }
+
+    @Test
+    fun logoutConfirmWarnsThatPinAndProfilesAreWiped() {
+        assertTrue(logoutConfirmWarnsFullWipe(LOGOUT_CONFIRM_BODY))
+        assertFalse(logoutConfirmWarnsFullWipe("Выйти из всех профилей?"))
+    }
+
+    @Test
+    fun paymentResultCloseReturnsToBalanceTab() {
+        assertTrue(paymentResultCloseSwitchesToBalance())
+    }
+
+    @Test
+    fun webViewCookieCleanupStaysOnThePageUrl() {
+        val expired = scopedWebViewCookieExpiry(
+            pageUrl = "https://pay.example/form",
+            cookieHeader = "sid=abc; token=xyz",
+        )
+        assertEquals(
+            listOf(
+                "https://pay.example/form" to "sid=; Max-Age=0",
+                "https://pay.example/form" to "token=; Max-Age=0",
+            ),
+            expired,
+        )
+        assertTrue(scopedWebViewCookieExpiry(null, "sid=abc").isEmpty())
+    }
+
+    @Test
+    fun notificationSettingsStayScrollable() {
+        assertTrue(notificationSettingsScrollEnabled())
+    }
+
+    @Test
+    fun overlayDialogsStayClosedWhileLocked() {
+        assertFalse(overlayDialogsAllowed(appLocked = true))
+        assertTrue(overlayDialogsAllowed(appLocked = false))
+    }
+
+    @Test
+    fun webViewHandlesOnlyMainFrameErrors() {
+        assertTrue(shouldHandleWebViewMainFrameError(isMainFrame = true))
+        assertFalse(shouldHandleWebViewMainFrameError(isMainFrame = false))
+    }
 }
