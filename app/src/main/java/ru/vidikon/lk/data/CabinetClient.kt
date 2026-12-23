@@ -18,7 +18,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
-import okio.Buffer
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import ru.vidikon.lk.cabinetAmount
@@ -78,6 +77,13 @@ class CabinetClient {
     @Volatile
     private var agreementId: String? = null
 
+    /**
+     * Поколение cookie: clearSession() увеличивает его даже если loginMutex
+     * сейчас держит параллельный вход. Иначе logout успевал стереть cookie,
+     * а вход тут же записывал новую сессию уже «после» выхода.
+     */
+    private val sessionEpoch = SessionEpoch()
+
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
             // Ответы без Set-Cookie не должны стирать сессию, полученную на предыдущих шагах.
@@ -109,6 +115,14 @@ class CabinetClient {
         override fun loadForRequest(url: HttpUrl): List<Cookie> =
             synchronized(cookieStore) {
                 val now = System.currentTimeMillis()
+                // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
+                // иначе хранилище растёт, а при скачке часов старое значение
+                // могло бы снова пройти фильтр expiresAt.
+                val hosts = cookieStore.keys.toList()
+                for (host in hosts) {
+                    val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
+                    if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+                }
                 cookieStore.values.flatten()
                     .filter { it.matches(url) && it.expiresAt > now }
                     // RFC 6265 §5.4: одноимённые cookie с более длинным path
@@ -120,39 +134,50 @@ class CabinetClient {
     /** Метка запроса, которому разрешён переход на внешний платёжный шлюз. */
     private object GatewayRedirect
 
-    private val http = OkHttpClient.Builder()
-        .cookieJar(cookieJar)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        // Общий предел операции: медленный сервер не должен держать запрос
-        // и busy-флаг экрана неограниченно долго.
-        .callTimeout(90, TimeUnit.SECONDS)
-        .addInterceptor { chain ->
-            // Первый адрес запроса всегда должен быть доверенным origin.
-            val request = chain.request()
-            if (request.url.scheme != "https" || request.url.host != BASE_HOST) {
-                throw IOException("Кабинет перенаправил на небезопасный адрес")
+    private val http = cabinetHttpClient(retryOnConnectionFailure = true)
+
+    /**
+     * Неидемпотентные POST (оплата, обещанный платёж, блокировка, смена
+     * пароля) нельзя повторять при обрыве: OkHttp иначе отправил бы ту же
+     * форму второй раз. GET и безопасные чтения остаются на клиенте с retry.
+     */
+    private val httpNoRetry = cabinetHttpClient(retryOnConnectionFailure = false)
+
+    private fun cabinetHttpClient(retryOnConnectionFailure: Boolean): OkHttpClient =
+        OkHttpClient.Builder()
+            .cookieJar(cookieJar)
+            .retryOnConnectionFailure(retryOnConnectionFailure)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            // Общий предел операции: медленный сервер не должен держать запрос
+            // и busy-флаг экрана неограниченно долго.
+            .callTimeout(90, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                // Первый адрес запроса всегда должен быть доверенным origin.
+                val request = chain.request()
+                if (request.url.scheme != "https" || request.url.host != BASE_HOST) {
+                    throw IOException("Кабинет перенаправил на небезопасный адрес")
+                }
+                chain.proceed(
+                    request.newBuilder()
+                        .header("User-Agent", USER_AGENT)
+                        .header("Accept-Language", "ru,en;q=0.8")
+                        .build(),
+                )
             }
-            chain.proceed(
-                request.newBuilder()
-                    .header("User-Agent", USER_AGENT)
-                    .header("Accept-Language", "ru,en;q=0.8")
-                    .build(),
-            )
-        }
-        // Прикладной интерсептор видит только исходный запрос: редиректы
-        // обрабатывает OkHttp ниже по цепочке. Поэтому каждый переход
-        // проверяется сетевым интерсептором — иначе 302/307 на чужой хост
-        // или http выполнялся бы молча, а при 307 OkHttp повторял бы POST
-        // с логином и паролем уже на другой хост.
-        .addNetworkInterceptor { chain ->
-            ensureTrustedHop(chain.request())
-            chain.proceed(chain.request())
-        }
-        .build()
+            // Прикладной интерсептор видит только исходный запрос: редиректы
+            // обрабатывает OkHttp ниже по цепочке. Поэтому каждый переход
+            // проверяется сетевым интерсептором — иначе 302/307 на чужой хост
+            // или http выполнялся бы молча, а при 307 OkHttp повторял бы POST
+            // с логином и паролем уже на другой хост.
+            .addNetworkInterceptor { chain ->
+                ensureTrustedHop(chain.request())
+                chain.proceed(chain.request())
+            }
+            .build()
 
     /**
      * Каждый сетевой переход выполняется только к доверенному origin.
@@ -178,6 +203,9 @@ class CabinetClient {
         loginMutex.withLock { loginLocked(login, password) }
 
     private suspend fun loginLocked(login: String, password: String): LoginResult {
+        // Поколение фиксируем до сети: параллельный clearSession() не должен
+        // отдать наружу успех входа, чьи cookie уже стёр выход.
+        val startedEpoch = sessionEpoch.current()
         // Cookie старой сессии не стираем заранее: при сетевом сбое
         // reauthenticate должен оставить текущую сессию рабочей. Кэш
         // кабинета от прежней сессии недействителен в любом случае.
@@ -190,9 +218,15 @@ class CabinetClient {
         // вход нужным логином. Чистим сессию только после удачного запроса,
         // чтобы сетевой сбой не оставил текущую сессию без cookie.
         if (csrf == null || !looksLikeLogin(start)) {
-            clearSession()
+            // Свой сброс перед повторным открытием формы не bump'ает эпоху:
+            // иначе вход сам себе выглядел бы как параллельный logout.
+            clearSessionCookies()
             start = fetch("/")
             csrf = csrfFrom(start.html)
+        }
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return LoginResult.Failure("Сессия кабинета сброшена")
         }
         if (csrf == null) return LoginResult.Failure("Не удалось получить CSRF-токен кабинета")
         if (hasCaptcha(start.html)) {
@@ -216,6 +250,10 @@ class CabinetClient {
             // это именно неверный логин/пароль.
             return LoginResult.Failure("Неверный логин или пароль")
         }
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return LoginResult.Failure("Сессия кабинета сброшена")
+        }
 
         if (looksLikeLogin(response)) {
             // Капча после POST — не неверный пароль: честно объясняем причину.
@@ -230,6 +268,10 @@ class CabinetClient {
                 ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
             val pendingToken = UUID.randomUUID().toString()
             pendingChanges[pendingToken] = pending.second
+            if (!sessionEpoch.isCurrent(startedEpoch)) {
+                clearSessionCookies()
+                return LoginResult.Failure("Сессия кабинета сброшена")
+            }
             return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
         }
 
@@ -248,12 +290,20 @@ class CabinetClient {
                 form.submitName,
                 form.submitValue,
             )
+            if (!sessionEpoch.isCurrent(startedEpoch)) {
+                clearSessionCookies()
+                return LoginResult.Failure("Сессия кабинета сброшена")
+            }
             return LoginResult.PasswordChangeRequired(pendingToken, form)
         } catch (exception: SessionExpiredException) {
             // Мы только что отправили форму входа: если кабинет всё равно
             // показывает страницу входа, учётные данные не приняты. «Сессия
             // истекла» сразу после логина только путает пользователя.
             return LoginResult.Failure("Неверный логин или пароль")
+        }
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return LoginResult.Failure("Сессия кабинета сброшена")
         }
         cachedDashboard = dashboard
         return LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
@@ -285,6 +335,7 @@ class CabinetClient {
                 pending.submitName to pending.submitValue,
             ),
             referer = "$BASE_URL/api.php?r=password/index",
+            retryOnFailure = false,
         )
         if (looksLikeLogin(response)) {
             // Кабинет обрывает сессию сразу после успешной смены пароля и отдаёт
@@ -451,6 +502,7 @@ class CabinetClient {
                 form.submitName to form.submitValue,
             ),
             referer = "$BASE_URL/api.php?r=password/index",
+            retryOnFailure = false,
         )
         if (looksLikeLogin(response)) {
             // После успешной смены кабинет сразу разрывает сессию и возвращает
@@ -587,6 +639,7 @@ class CabinetClient {
             referer = "$BASE_URL/api.php?r=payment/pay",
             // Успех этой формы — переход на платёжный шлюз.
             gatewayRedirect = true,
+            retryOnFailure = false,
         )
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
@@ -629,6 +682,7 @@ class CabinetClient {
                 "yt0" to "Оплатить",
             ),
             referer = "$BASE_URL/api.php?r=payment/promised",
+            retryOnFailure = false,
         )
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
@@ -855,6 +909,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
                 .addQueryParameter("params[1][agrmid]", agrmid)
                 .build()
                 .toString(),
+            retryOnFailure = false,
         )
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
@@ -895,6 +950,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
                 "yt0" to "Подтвердить",
             ),
             referer = "$BASE_URL/api.php?r=invoice/voluntary",
+            retryOnFailure = false,
         )
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
@@ -917,11 +973,22 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     }
 
     fun clearSession() {
+        // Сначала bump эпохи, потом очистка cookie: вход, который ещё в сети,
+        // увидит чужое поколение и не закрепит новую сессию после выхода.
+        sessionEpoch.bump()
+        clearSessionCookies()
+    }
+
+    /** Стирает cookie текущей попытки входа, не объявляя внешний logout. */
+    private fun clearSessionCookies() {
         synchronized(cookieStore) { cookieStore.clear() }
         pendingChanges.clear()
         cachedDashboard = null
         agreementId = null
     }
+
+    /** Для тестов: текущее поколение cookie-сессии. */
+    internal fun sessionEpochForTest(): Int = sessionEpoch.current()
 
     private fun historyUrl(path: String, from: String?, to: String?): String {
         val builder = fullUrl(path).newBuilder()
@@ -1015,6 +1082,8 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         ajax: Boolean = false,
         // true — кабинет отвечает переходом на внешний платёжный шлюз.
         gatewayRedirect: Boolean = false,
+        // false — неидемпотентный POST: обрыв не должен отправить форму повторно.
+        retryOnFailure: Boolean = true,
     ): Page = withContext(Dispatchers.IO) {
         val body = FormBody.Builder().apply {
             fields.forEach { (name, value) -> add(name, value) }
@@ -1027,7 +1096,8 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
                 if (gatewayRedirect) tag(GatewayRedirect::class.java, GatewayRedirect)
             }
             .build()
-        http.newCall(request).execute().use { response ->
+        val client = if (retryOnFailure) http else httpNoRetry
+        client.newCall(request).execute().use { response ->
             val finalUrl = response.request.url
             // Переход на внешний шлюз: тело страницы оплаты нам не нужно
             // (его откроет WebView), а скачивание могли задержать на минуты.
@@ -1075,21 +1145,8 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
      * Читает тело с жёстким лимитом. Content-Length может отсутствовать
      * (chunked), поэтому ограничиваем сам поток, а не только заголовок.
      */
-    private fun ResponseBody.readTextLimited(maxBytes: Long): String {
-        val buffer = Buffer()
-        var total = 0L
-        source().use { source ->
-            while (true) {
-                val read = source.read(buffer, 8192L)
-                if (read == -1L) break
-                total += read
-                if (total > maxBytes) {
-                    throw IOException("Ответ кабинета слишком большой")
-                }
-            }
-        }
-        return buffer.readString(contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
-    }
+    private fun ResponseBody.readTextLimited(maxBytes: Long): String =
+        readTextLimited(maxBytes, "Ответ кабинета слишком большой")
 
     private fun fullUrl(path: String): HttpUrl {
         if (path.startsWith("http://") || path.startsWith("https://")) return path.toHttpUrl()
