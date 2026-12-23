@@ -2,7 +2,9 @@ package ru.vidikon.lk
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -89,6 +91,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -101,7 +104,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -149,6 +151,7 @@ import ru.vidikon.lk.ui.pressScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -169,6 +172,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -633,6 +637,17 @@ fun VidikonApp(
         // перезапустится, когда флаг снимется.
         if (vm.switchProfile(id, silent = true)) profileSwitchAccepted = true
     }
+
+    // Синяя шапка кабинета видна только без замка, итога оплаты и шлюза:
+    // на светлых оверлеях светлые иконки статус-бара пропали бы.
+    val cabinetHeaderVisible = securityLoaded &&
+        state.pendingToken == null &&
+        state.token != null &&
+        !state.greetingActive &&
+        !(appLocked && (securitySettings.enabled || securitySettings.corrupted)) &&
+        state.paymentResult == null &&
+        state.paymentGatewayUrl == null
+    CabinetStatusBarAppearance(active = cabinetHeaderVisible)
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -2112,11 +2127,7 @@ fun HomeScreen(
                 .fillMaxSize(),
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 HomeHeader(
                     showProfileActions = subScreen == null && tab == HomeTab.Balance,
@@ -2126,6 +2137,8 @@ fun HomeScreen(
                     busy = state.profileBusy || state.loading || state.paymentBusy ||
                         state.passwordChangeBusy || state.voluntaryBusy ||
                         state.tariffChangeBusy || state.tariffListBusy,
+                    subScreenTitle = subScreen?.let { homeSubScreenTitle(it, state) },
+                    onBack = closeSubScreen,
                     onAddProfile = {
                         profilePanelOpen = false
                         vm.clearProfileMessage()
@@ -2134,6 +2147,13 @@ fun HomeScreen(
                     onTogglePanel = { profilePanelOpen = !profilePanelOpen },
                     onLogout = { confirmLogout = true },
                 )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (subScreen == null) {
                 AnimatedContent(
                     targetState = tab,
@@ -2382,80 +2402,6 @@ fun HomeScreen(
                 label = "homeSubScreen",
             ) { screen ->
                 Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(
-                        onClick = {
-                            closeSubScreen()
-                        },
-                        // Стрелка и подпись — одна кнопка. Кегль подписи совпадает
-                        // с заголовком экрана, стрелка крупнее и центрируется по слову.
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Тонкая стрелка рисуется вручную: готовый иконный
-                            // глиф жирнее прежнего «←», а Canvas даёт похожую
-                            // толщину штриха и точное центрирование по слову.
-                            val arrowColor = LocalContentColor.current
-                            Canvas(modifier = Modifier.size(12.dp)) {
-                                val w = size.width
-                                val h = size.height
-                                val y = h / 2f
-                                val stroke = 1.3.dp.toPx()
-                                val head = w * 0.34f
-                                drawLine(
-                                    color = arrowColor,
-                                    start = Offset(w * 0.96f, y),
-                                    end = Offset(w * 0.04f, y),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                                drawLine(
-                                    color = arrowColor,
-                                    start = Offset(w * 0.04f, y),
-                                    end = Offset(w * 0.04f + head, y - head * 0.72f),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                                drawLine(
-                                    color = arrowColor,
-                                    start = Offset(w * 0.04f, y),
-                                    end = Offset(w * 0.04f + head, y + head * 0.72f),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                            Text(
-                                text = "Назад",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
-                    }
-                    Text(
-                        text = when (screen) {
-                            HomeSubScreen.PAY -> "Оплата"
-                            HomeSubScreen.PROMISED -> "Обещанный платеж"
-                            HomeSubScreen.HISTORY -> stringResource(R.string.payment_history_title)
-                            HomeSubScreen.PASSWORD -> "Изменение пароля"
-                            HomeSubScreen.TARIFF -> "Смена тарифного плана"
-                            HomeSubScreen.TARIFF_LIST -> "Тарифы, доступные для смены"
-                            HomeSubScreen.TARIFF_CONFIRM -> "Смена тарифного плана"
-                            HomeSubScreen.NOTIFICATION_SETTINGS -> "Настройка рассылок"
-                            HomeSubScreen.VOLUNTARY -> "Добровольная блокировка"
-                            HomeSubScreen.ADD_PROFILE -> "Добавить новый договор"
-                            HomeSubScreen.MARKET_ALBUMS -> "Другие доступные тарифы"
-                            HomeSubScreen.MARKET_PRODUCTS -> state.marketAlbumTitle ?: "Тарифы"
-                            HomeSubScreen.MARKET_PRODUCT -> state.marketProduct?.title ?: "Тариф"
-                            null -> ""
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
                 when (screen) {
                     HomeSubScreen.PAY -> PaymentFormContent(
                         form = state.paymentForm,
@@ -2584,6 +2530,7 @@ fun HomeScreen(
                 }
             }
             }
+            }
 
             AnimatedVisibility(
                 visible = profilePanelOpen && subScreen == null,
@@ -2684,6 +2631,63 @@ fun HomeScreen(
     }
 }
 
+/** Высота ряда шапки без статус-бара: одинаковая на вкладках и подэкранах. */
+private val HomeHeaderContentHeight = 48.dp
+
+@Composable
+private fun homeSubScreenTitle(screen: HomeSubScreen, state: UiState): String = when (screen) {
+    HomeSubScreen.PAY -> "Оплата"
+    HomeSubScreen.PROMISED -> "Обещанный платеж"
+    HomeSubScreen.HISTORY -> stringResource(R.string.payment_history_title)
+    HomeSubScreen.PASSWORD -> "Изменение пароля"
+    HomeSubScreen.TARIFF -> "Смена тарифного плана"
+    HomeSubScreen.TARIFF_LIST -> "Тарифы, доступные для смены"
+    HomeSubScreen.TARIFF_CONFIRM -> "Смена тарифного плана"
+    HomeSubScreen.NOTIFICATION_SETTINGS -> "Настройка рассылок"
+    HomeSubScreen.VOLUNTARY -> "Добровольная блокировка"
+    HomeSubScreen.ADD_PROFILE -> "Добавить новый договор"
+    HomeSubScreen.MARKET_ALBUMS -> "Другие доступные тарифы"
+    HomeSubScreen.MARKET_PRODUCTS -> state.marketAlbumTitle ?: "Тарифы"
+    HomeSubScreen.MARKET_PRODUCT -> state.marketProduct?.title ?: "Тариф"
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * Пока видна синяя шапка кабинета: окно рисуется под статус-баром,
+ * иконки светлые. При уходе возвращаем прежние цвет, insets и стиль иконок.
+ */
+@Composable
+private fun CabinetStatusBarAppearance(active: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(active, view) {
+        if (!active || view.isInEditMode) {
+            return@DisposableEffect onDispose { }
+        }
+        val window = view.context.findActivity()?.window
+            ?: return@DisposableEffect onDispose { }
+        val controller = WindowCompat.getInsetsController(window, view)
+        val previousLightStatusBars = controller.isAppearanceLightStatusBars
+        @Suppress("DEPRECATION")
+        val previousStatusBarColor = window.statusBarColor
+        val previousDecorFits = window.decorView.fitsSystemWindows
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        controller.isAppearanceLightStatusBars = false
+        onDispose {
+            controller.isAppearanceLightStatusBars = previousLightStatusBars
+            @Suppress("DEPRECATION")
+            window.statusBarColor = previousStatusBarColor
+            WindowCompat.setDecorFitsSystemWindows(window, previousDecorFits)
+        }
+    }
+}
+
 @Composable
 private fun HomeHeader(
     showProfileActions: Boolean,
@@ -2691,77 +2695,161 @@ private fun HomeHeader(
     canAddProfile: Boolean,
     panelOpen: Boolean,
     busy: Boolean,
+    subScreenTitle: String?,
+    onBack: () -> Unit,
     onAddProfile: () -> Unit,
     onTogglePanel: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    Row(
+    val headerBlue = colorResource(R.color.vidikon_blue)
+    val onHeader = Color.White
+    val headerButtonColors = ButtonDefaults.textButtonColors(
+        contentColor = onHeader,
+        disabledContentColor = onHeader.copy(alpha = 0.45f),
+    )
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(headerBlue),
     ) {
-        if (showProfileActions) {
-            // «+» открывает вход второго абонента; на других вкладках его нет.
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(HomeHeaderContentHeight)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (subScreenTitle != null) {
                 TextButton(
-                    onClick = onAddProfile,
-                    enabled = !busy && canAddProfile,
+                    onClick = onBack,
+                    colors = headerButtonColors,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
-                    Text(
-                        text = "+",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.semantics {
-                            contentDescription = if (canAddProfile) {
-                                "Добавить договор"
-                            } else {
-                                "Достигнут лимит договоров"
-                            }
-                        },
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                // Переключатель списка появляется только при двух и более профилях.
-                if (profileCount >= 2) {
-                    val rotation by animateFloatAsState(
-                        targetValue = if (panelOpen) 180f else 0f,
-                    )
-                    IconButton(onClick = onTogglePanel, enabled = !busy) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = if (panelOpen) {
-                                "Скрыть список абонентов"
-                            } else {
-                                "Список абонентов"
-                            },
-                            modifier = Modifier.rotate(rotation),
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Тонкая стрелка рисуется вручную: готовый иконный
+                        // глиф жирнее прежнего «←», а Canvas даёт похожую
+                        // толщину штриха и точное центрирование по слову.
+                        Canvas(modifier = Modifier.size(12.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val y = h / 2f
+                            val stroke = 1.3.dp.toPx()
+                            val head = w * 0.34f
+                            drawLine(
+                                color = onHeader,
+                                start = Offset(w * 0.96f, y),
+                                end = Offset(w * 0.04f, y),
+                                strokeWidth = stroke,
+                                cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                color = onHeader,
+                                start = Offset(w * 0.04f, y),
+                                end = Offset(w * 0.04f + head, y - head * 0.72f),
+                                strokeWidth = stroke,
+                                cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                color = onHeader,
+                                start = Offset(w * 0.04f, y),
+                                end = Offset(w * 0.04f + head, y + head * 0.72f),
+                                strokeWidth = stroke,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                        Text(
+                            text = "Назад",
+                            style = MaterialTheme.typography.titleMedium,
                         )
                     }
                 }
-            }
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                TextButton(onClick = onLogout, enabled = !busy) {
-                    Text("Выйти")
+                Text(
+                    text = subScreenTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = onHeader,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                )
+                HomeHeaderLogout(busy = busy, onLogout = onLogout, colors = headerButtonColors)
+            } else if (showProfileActions) {
+                // «+» открывает вход второго абонента; на других вкладках его нет.
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    TextButton(
+                        onClick = onAddProfile,
+                        enabled = !busy && canAddProfile,
+                        colors = headerButtonColors,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            text = "+",
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.semantics {
+                                contentDescription = if (canAddProfile) {
+                                    "Добавить договор"
+                                } else {
+                                    "Достигнут лимит договоров"
+                                }
+                            },
+                        )
+                    }
                 }
-            }
-        } else {
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(onClick = onLogout, enabled = !busy) {
-                Text("Выйти")
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Переключатель списка появляется только при двух и более профилях.
+                    if (profileCount >= 2) {
+                        val rotation by animateFloatAsState(
+                            targetValue = if (panelOpen) 180f else 0f,
+                        )
+                        IconButton(onClick = onTogglePanel, enabled = !busy) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = if (panelOpen) {
+                                    "Скрыть список абонентов"
+                                } else {
+                                    "Список абонентов"
+                                },
+                                tint = onHeader,
+                                modifier = Modifier.rotate(rotation),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    HomeHeaderLogout(busy = busy, onLogout = onLogout, colors = headerButtonColors)
+                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+                HomeHeaderLogout(busy = busy, onLogout = onLogout, colors = headerButtonColors)
             }
         }
+    }
+}
+
+@Composable
+private fun HomeHeaderLogout(
+    busy: Boolean,
+    onLogout: () -> Unit,
+    colors: ButtonColors,
+) {
+    // Белый на #00A0E0 даёт ~2.96:1, на #008FC9 — ~3.64:1: для мелкого
+    // текста этого мало, поэтому «Выйти» полужирный и того же кегля.
+    TextButton(onClick = onLogout, enabled = !busy, colors = colors) {
+        Text(
+            text = "Выйти",
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
@@ -2780,7 +2868,7 @@ private fun ProfilePanel(
             .fillMaxWidth()
             .statusBarsPadding()
             // Панель выезжает под шапкой, не закрывая треугольник и «Выйти».
-            .padding(top = 48.dp, start = 8.dp, end = 8.dp)
+            .padding(top = HomeHeaderContentHeight, start = 8.dp, end = 8.dp)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
