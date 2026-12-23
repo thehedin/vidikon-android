@@ -260,12 +260,13 @@ internal fun matchPendingPayment(
                 paymentIsCredited(payment.status)
         }
         .minWithOrNull(
-            compareBy<Pair<String, Payment>> {
-                val amount = parseMoney(it.second.amount)
-                if (expectedAmount != null && amount != null && amount == expectedAmount) 0 else 1
-            }
-                .thenBy { paymentDayNumber(it.second) }
-                // Один день и ключ: самая старая запись по номеру платежа.
+            compareBy<Pair<String, Payment>> { paymentDayNumber(it.second) }
+                // При равных днях предпочитаем сумму заявки.
+                .thenBy {
+                    val amount = parseMoney(it.second.amount)
+                    if (expectedAmount != null && amount != null && amount == expectedAmount) 0 else 1
+                }
+                // Один день и сумма: самая старая запись по номеру платежа.
                 .thenBy { it.second.paymentId?.trim()?.toLongOrNull() ?: Long.MAX_VALUE },
         )?.second
 }

@@ -45,6 +45,8 @@ class MarketClient(
         .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
         .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+        // https→http редирект не выполняем: данные не должны уйти открытым текстом.
+        .followSslRedirects(false)
         .build(),
 ) {
     companion object {
