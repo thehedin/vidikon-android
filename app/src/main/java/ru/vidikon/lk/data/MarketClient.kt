@@ -64,6 +64,7 @@ class MarketClient(
         private const val BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+        private const val MAX_MARKET_BYTES = 5L * 1024 * 1024
     }
 
     /** Токен ищем строго в конфиге страницы, а не где попало в HTML. */
@@ -136,6 +137,12 @@ class MarketClient(
         return null
     }
 
+    /** 200-страница HTML вместо JSON каталога. */
+    internal fun looksLikeHtml(body: String): Boolean {
+        val trimmed = body.trimStart()
+        return trimmed.startsWith("<") || trimmed.contains("<html", ignoreCase = true)
+    }
+
     /** items из ответа VK; JSON с error или мусор даёт null. */
     private fun responseItems(body: String): JsonArray? = runCatching {
         val root = JsonParser.parseString(body)
@@ -162,6 +169,9 @@ class MarketClient(
                     "offset" to offset.toString(),
                 ),
             )
+            if (responseItems(body) == null) {
+                throw MarketException("Каталог услуг временно недоступен")
+            }
             val page = parseAlbums(body)
             result += page
             val rawCount = responseItems(body)?.size() ?: 0
@@ -186,6 +196,9 @@ class MarketClient(
                     "fields" to "thumbs",
                 ),
             )
+            if (responseItems(body) == null) {
+                throw MarketException("Каталог услуг временно недоступен")
+            }
             val page = parseProducts(body)
             result += page
             val rawCount = responseItems(body)?.size() ?: 0
@@ -222,7 +235,7 @@ class MarketClient(
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw MarketException("Каталог услуг недоступен")
-            response.body?.string().orEmpty()
+            response.body?.readTextLimited(MAX_MARKET_BYTES, "Ответ каталога слишком большой").orEmpty()
         }
     }
 
@@ -249,7 +262,10 @@ class MarketClient(
             // Ошибку сервера нельзя выдавать за пустой каталог: иначе экран
             // покажет «ничего нет» вместо причины.
             if (!response.isSuccessful) throw MarketException("Каталог услуг временно недоступен")
-            response.body?.string().orEmpty()
+            val body = response.body?.readTextLimited(MAX_MARKET_BYTES, "Ответ каталога слишком большой").orEmpty()
+            // 200 с HTML вместо JSON — не пустой каталог, а сбой или заглушка VK.
+            if (looksLikeHtml(body)) throw MarketException("Каталог услуг временно недоступен")
+            body
         }
     }
 

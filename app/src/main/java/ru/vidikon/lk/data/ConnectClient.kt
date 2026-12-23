@@ -63,6 +63,7 @@ class ConnectClient(
          * после челленджа (первый запрос идёт без него).
          */
         private const val BEGET_CHALLENGE_COOKIE = "beget=begetok"
+        private const val MAX_CONNECT_BYTES = 5L * 1024 * 1024
         private const val FORM_ACTION = "elementor_pro_forms_send_form"
 
         private const val BROWSER_UA =
@@ -117,9 +118,8 @@ class ConnectClient(
 
     /** База адресов из HTML страницы: inline-скрипт `const AddressDB = {...}`. */
     internal fun parseAddressDb(html: String): AddressDb? {
-        val script = Regex("const\\s+AddressDB\\s*=\\s*(\\{.*?\\})\\s*</script>", RegexOption.DOT_MATCHES_ALL)
-            .find(html)?.groupValues?.getOrNull(1) ?: return null
-        return parseAddressDbJson(script)
+        val json = extractAddressDbJson(html) ?: return null
+        return parseAddressDbJson(json)
     }
 
     /** База адресов прямо из JSON (для проверки и для чтения из WebView). */
@@ -134,6 +134,39 @@ class ConnectClient(
         }.toMap()
         if (entries.isEmpty()) null else AddressDb(entries)
     }.getOrNull()
+
+    /**
+     * Достаёт JSON объекта AddressDB по балансу скобок. Нежадный regex
+     * `\{.*?\}` обрывался на первой `}` внутри вложенного объекта или строки.
+     */
+    internal fun extractAddressDbJson(html: String): String? {
+        val marker = Regex("""const\s+AddressDB\s*=\s*""").find(html) ?: return null
+        val start = html.indexOf('{', marker.range.last)
+        if (start < 0) return null
+        var depth = 0
+        var inString = false
+        var escape = false
+        for (index in start until html.length) {
+            val ch = html[index]
+            if (inString) {
+                when {
+                    escape -> escape = false
+                    ch == '\\' -> escape = true
+                    ch == '"' -> inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return html.substring(start, index + 1)
+                }
+            }
+        }
+        return null
+    }
 
     /** Страница-антибот Beget вместо ответа: cookie ставит скрипт. */
     internal fun isBegetChallenge(body: String): Boolean =
@@ -257,7 +290,7 @@ class ConnectClient(
             .apply { if (begetCookie) header("Cookie", BEGET_CHALLENGE_COOKIE) }
             .build()
         http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val body = response.body?.readTextLimited(MAX_CONNECT_BYTES, "Ответ сайта слишком большой").orEmpty()
             // Челендж Beget приходит и с ошибочным кодом: его тело нужно
             // разобрать, чтобы повтор с cookie состоялся.
             if (!response.isSuccessful && !isBegetChallenge(body)) {
@@ -292,7 +325,7 @@ class ConnectClient(
             .post(body)
             .build()
         http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val body = response.body?.readTextLimited(MAX_CONNECT_BYTES, "Ответ сайта слишком большой").orEmpty()
             // Челендж Beget приходит и с ошибочным кодом: его тело нужно
             // разобрать, а не превращать в «не удалось отправить».
             if (!response.isSuccessful && !isBegetChallenge(body)) {
