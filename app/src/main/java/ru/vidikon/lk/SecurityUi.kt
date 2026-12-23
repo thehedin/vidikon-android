@@ -43,6 +43,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -384,7 +386,12 @@ private fun SecurityStorageCorruptedScreen(
 
 @Composable
 private fun PinDots(filled: Int) {
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.semantics {
+            contentDescription = "Введено $filled из 4 цифр PIN-кода"
+        },
+    ) {
         repeat(4) { index ->
             Box(
                 modifier = Modifier
@@ -733,12 +740,27 @@ private fun PinAuthDialog(
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var lockoutMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
+        while (lockoutMs > 0) {
+            kotlinx.coroutines.delay(500)
+            lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (lockoutMs > 0) {
+                    Text(
+                        text = "Слишком много попыток. Повторите через ${(lockoutMs + 999) / 1000} с",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 PinField(
                     value = pin,
                     onValueChange = {
@@ -787,14 +809,15 @@ private fun PinAuthDialog(
         confirmButton = {
             TextButton(
                 // Пустое поле не отправляем: это не попытка ввода.
-                enabled = pin.isNotEmpty() && !busy,
+                enabled = pin.isNotEmpty() && !busy && lockoutMs <= 0,
                 onClick = {
-                    if (busy) return@TextButton
+                    if (busy || lockoutMs > 0) return@TextButton
                     busy = true
                     scope.launch {
                         val ok = withContext(Dispatchers.Default) { store.verify(pin) }
                         val waitMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
                         busy = false
+                        lockoutMs = waitMs
                         if (ok) {
                             onSuccess()
                         } else {

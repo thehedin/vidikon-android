@@ -40,7 +40,10 @@ class MoneyTest {
         assertEquals("12.50", cabinetAmount("12,50"))
         assertEquals("0.50", cabinetAmount(",50"))
         assertEquals("150", cabinetAmount("150"))
-        assertEquals("1234", cabinetAmount("1.234"))
+        // Пользовательский ввод: одиночная точка — копейки, не тысячи.
+        assertEquals("1.23", cabinetAmount("1.234"))
+        assertEquals("1.01", cabinetAmount("1.005"))
+        assertNull(cabinetAmount("1e5"))
         // Округление через BigDecimal: 1,005 * 100 в double меньше 100.5.
         // Точка здесь означала бы тысячи («1.234» → 1234), поэтому копейки
         // проверяем с запятой.
@@ -58,5 +61,16 @@ class MoneyTest {
         assertEquals(null, parseMoney(null))
         assertEquals(null, parseMoney("  "))
         assertEquals(null, parseMoney("нет данных"))
+        // Кабинет по-прежнему читает «1.234» как тысячи.
+        assertEquals(1234.0, parseMoney("1.234")!!, 0.001)
+    }
+
+    @Test
+    fun parsesUserTypedAmounts() {
+        assertEquals(15.0, parseUserMoney("15")!!, 0.001)
+        assertEquals(1.005, parseUserMoney("1.005")!!, 0.0001)
+        assertEquals(1.5, parseUserMoney("1,5")!!, 0.001)
+        assertNull(parseUserMoney("1e5"))
+        assertNull(parseUserMoney("abc"))
     }
 }

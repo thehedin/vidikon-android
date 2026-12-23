@@ -45,4 +45,17 @@ class PendingPaymentHoldTest {
         val merged = mergeSeenPaymentKeys(listOf("id:7"), seen = emptySet(), holdKey = null)
         assertTrue("id:7" in merged)
     }
+
+    @Test
+    fun `processing payment stays out of seen until credited`() {
+        val processing = Payment(
+            date = "15 декабря 2026",
+            amount = "100,00",
+            status = "В обработке",
+            paymentId = "7",
+        )
+        val hold = holdPendingPaymentKey(listOf(processing), seenKeys = emptySet(), startedAt = startedAt)
+        assertEquals("id:7", hold)
+        assertNull(matchPendingPayment(listOf(processing), emptySet(), startedAt))
+    }
 }

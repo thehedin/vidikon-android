@@ -116,6 +116,11 @@ class ConnectClient(
         }
     }.getOrDefault(emptyList())
 
+    /** Битый ответ улиц — ошибка, а не пустой список «улиц нет». */
+    internal fun streetsBodyIsList(body: String): Boolean = runCatching {
+        JsonParser.parseString(body).isJsonArray
+    }.getOrDefault(false)
+
     /** База адресов из HTML страницы: inline-скрипт `const AddressDB = {...}`. */
     internal fun parseAddressDb(html: String): AddressDb? {
         val json = extractAddressDbJson(html) ?: return null
@@ -232,8 +237,15 @@ class ConnectClient(
     /** Улицы для «Проверки возможности подключения» (список сайта). */
     suspend fun streets(): List<String> {
         val first = postForm(listOf("action" to "city", "data" to ""), urlEncoded = true)
-        if (!isBegetChallenge(first)) return parseStreets(first)
-        return parseStreets(postForm(listOf("action" to "city", "data" to ""), urlEncoded = true, begetCookie = true))
+        val body = if (!isBegetChallenge(first)) {
+            first
+        } else {
+            postForm(listOf("action" to "city", "data" to ""), urlEncoded = true, begetCookie = true)
+        }
+        if (!streetsBodyIsList(body)) {
+            throw ConnectException("Не удалось загрузить список улиц")
+        }
+        return parseStreets(body)
     }
 
     /** База адресов (улица → дома) со страницы /internet/. */

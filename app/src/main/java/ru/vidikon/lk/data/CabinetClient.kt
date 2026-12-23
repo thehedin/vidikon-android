@@ -6,9 +6,13 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
@@ -84,10 +88,15 @@ class CabinetClient {
      */
     private val sessionEpoch = SessionEpoch()
 
+    /** Поколение запроса на потоке execute(): cookie чужой эпохи не пишем. */
+    private val requestEpoch = ThreadLocal<Int>()
+
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
             // Ответы без Set-Cookie не должны стирать сессию, полученную на предыдущих шагах.
             if (cookies.isEmpty()) return
+            val started = requestEpoch.get()
+            if (started != null && !sessionEpoch.isCurrent(started)) return
             // Несколько запросов могут идти одновременно (загрузка экрана и действие
             // пользователя), а OkHttp вызывает CookieJar из разных потоков. Без блокировки
             // параллельная запись в обычный HashMap может потерять свежие cookie сессии.
@@ -314,6 +323,17 @@ class CabinetClient {
         currentPassword: String,
         newPassword: String,
         confirmPassword: String,
+    ): LoginResult = withContext(NonCancellable) {
+        loginMutex.withLock {
+            changePasswordLocked(pendingToken, currentPassword, newPassword, confirmPassword)
+        }
+    }
+
+    private suspend fun changePasswordLocked(
+        pendingToken: String,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
     ): LoginResult {
         val pending = pendingChanges[pendingToken]
             ?: return LoginResult.Failure("Нет активной сессии смены пароля")
@@ -346,6 +366,7 @@ class CabinetClient {
                 loginName = pending.login,
                 newPassword = newPassword,
                 currentPassword = currentPassword,
+                alreadyLocked = true,
             ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
         }
         // Валидация не прошла: кабинет снова показывает ту же форму.
@@ -374,6 +395,7 @@ class CabinetClient {
             loginName = pending.login,
             newPassword = newPassword,
             currentPassword = currentPassword,
+            alreadyLocked = true,
         ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
     }
 
@@ -406,8 +428,9 @@ class CabinetClient {
         loginName: String,
         newPassword: String,
         currentPassword: String?,
+        alreadyLocked: Boolean = false,
     ): LoginResult {
-        val verified = attemptLogin(loginName, newPassword)
+        val verified = attemptLogin(loginName, newPassword, alreadyLocked)
         if (verified is LoginResult.Success) return verified
         if (verified is LoginResult.PasswordChangeRequired) {
             // Новый пароль принят, но кабинет требует сменить его ещё раз.
@@ -424,7 +447,7 @@ class CabinetClient {
         // отклонил форму (истёкшая сессия, CSRF, проверка сложности). Нельзя
         // затирать рабочий пароль в профиле непроверенным новым.
         if (!currentPassword.isNullOrBlank() && currentPassword != newPassword) {
-            val oldPassword = attemptLogin(loginName, currentPassword)
+            val oldPassword = attemptLogin(loginName, currentPassword, alreadyLocked)
             if (oldPassword is LoginResult.Success) {
                 return LoginResult.Failure(
                     message = "Кабинет не принял новый пароль. Пароль не изменён: $newPasswordError",
@@ -438,8 +461,12 @@ class CabinetClient {
         )
     }
 
-    private suspend fun attemptLogin(loginName: String, password: String): LoginResult = try {
-        login(loginName, password)
+    private suspend fun attemptLogin(
+        loginName: String,
+        password: String,
+        alreadyLocked: Boolean = false,
+    ): LoginResult = try {
+        if (alreadyLocked) loginLocked(loginName, password) else login(loginName, password)
     } catch (exception: CancellationException) {
         throw exception
     } catch (exception: Exception) {
@@ -483,6 +510,18 @@ class CabinetClient {
         newPassword: String,
         confirmPassword: String,
         loginName: String,
+    ): PasswordChangeResult = withContext(NonCancellable) {
+        loginMutex.withLock {
+            changePasswordInSessionLocked(form, currentPassword, newPassword, confirmPassword, loginName)
+        }
+    }
+
+    private suspend fun changePasswordInSessionLocked(
+        form: PasswordChangeForm,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        loginName: String,
     ): PasswordChangeResult {
         if (newPassword != confirmPassword) {
             return PasswordChangeResult.Failure("Пароли не совпадают")
@@ -512,6 +551,7 @@ class CabinetClient {
                 loginName = loginName,
                 newPassword = newPassword,
                 currentPassword = currentPassword,
+                alreadyLocked = true,
             ).toPasswordChangeResult()
         }
         // При ошибке валидации кабинет снова отдаёт ту же форму.
@@ -539,6 +579,7 @@ class CabinetClient {
             loginName = loginName,
             newPassword = newPassword,
             currentPassword = currentPassword,
+            alreadyLocked = true,
         ).toPasswordChangeResult()
     }
 
@@ -550,7 +591,13 @@ class CabinetClient {
         )
     }
 
-    suspend fun dashboard(): Dashboard = cachedDashboard ?: loadDashboard().also { cachedDashboard = it }
+    suspend fun dashboard(): Dashboard {
+        cachedDashboard?.let { return it }
+        val started = sessionEpoch.current()
+        val loaded = loadDashboard()
+        if (sessionEpoch.isCurrent(started)) cachedDashboard = loaded
+        return loaded
+    }
 
     suspend fun payments(from: String? = null, to: String? = null): PaymentsResponse {
         // История запрашивается и после зачисления: кэш кабинета устарел.
@@ -773,11 +820,12 @@ class CabinetClient {
         val page = fetch(url.toString())
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
-        // Форма смены всё ещё на странице или кабинет вернул ошибку текстом:
-        // отсутствие кнопки само по себе не доказывает успех.
-        val error = errorText(page.html)
-        if (page.html.contains("changeTarBtn") || error != null) {
-            throw IllegalStateException(error ?: "Не удалось запланировать смену тарифа")
+        // Успех только по положительному маркеру: отсутствие кнопки и
+        // ошибка в .page-message раньше давали ложное «запланировано».
+        if (!tariffChangeSucceeded(page.html, page.url)) {
+            throw IllegalStateException(
+                tariffChangeFailureText(page.html) ?: "Не удалось запланировать смену тарифа",
+            )
         }
         // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
         cachedDashboard = null
@@ -990,6 +1038,53 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     /** Для тестов: текущее поколение cookie-сессии. */
     internal fun sessionEpochForTest(): Int = sessionEpoch.current()
 
+    internal fun cookieJarForTest(): CookieJar = cookieJar
+
+    internal fun bindRequestEpochForTest(epoch: Int) {
+        requestEpoch.set(epoch)
+    }
+
+    internal fun unbindRequestEpochForTest() {
+        requestEpoch.remove()
+    }
+
+    internal fun cookieCountForTest(): Int = synchronized(cookieStore) {
+        cookieStore.values.sumOf { it.size }
+    }
+
+    internal fun rememberDashboardForTest(started: Int, dashboard: Dashboard) {
+        if (sessionEpoch.isCurrent(started)) cachedDashboard = dashboard
+    }
+
+    internal fun cachedDashboardForTest(): Dashboard? = cachedDashboard
+
+    internal fun rememberPendingForTest(token: String, pending: PendingChange) {
+        pendingChanges[token] = pending
+    }
+
+    internal fun pendingCountForTest(): Int = pendingChanges.size
+
+    internal suspend fun holdLoginMutexForTest(block: suspend () -> Unit) {
+        loginMutex.withLock { block() }
+    }
+
+    internal fun loginMutexLockedForTest(): Boolean = loginMutex.isLocked
+
+    /** Тот же путь, что у GET и неидемпотентного POST: отмена и NonCancellable. */
+    internal suspend fun executeCallForTest(
+        client: OkHttpClient,
+        request: Request,
+        cancelOnAbort: Boolean,
+    ): String {
+        val started = sessionEpoch.current()
+        val run: suspend () -> String = {
+            executePage(client, request, started, cancelOnAbort) { response ->
+                Page(response.body?.string().orEmpty(), request.url.toString())
+            }.html
+        }
+        return if (cancelOnAbort) run() else withContext(NonCancellable) { run() }
+    }
+
     private fun historyUrl(path: String, from: String?, to: String?): String {
         val builder = fullUrl(path).newBuilder()
         if (!from.isNullOrBlank() && !to.isNullOrBlank()) {
@@ -1004,13 +1099,15 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
 
     private suspend fun currentAgreementId(): String {
         agreementId?.let { return it }
+        val started = sessionEpoch.current()
         val page = fetch("/api.php?r=account/index")
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
-        // В кэш попадает только проверенный номер: parseAccountMeta уже
-        // отбрасывает нецифровые значения и «0».
-        agreementId = parseAccountMeta(page.html).agrmid
-        return agreementId ?: throw IllegalStateException("Не удалось определить номер договора")
+        // В кэш попадает только выбранный или единственный договор: первый
+        // пункт списка при нескольких договорах уводил платёж и блокировку.
+        val parsed = parseAccountMeta(page.html).agrmid
+        if (sessionEpoch.isCurrent(started)) agreementId = parsed
+        return parsed ?: throw IllegalStateException("Не удалось определить номер договора")
     }
 
     private suspend fun loadDashboard(): Dashboard {
@@ -1029,7 +1126,8 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
 
     private suspend fun buildDashboard(indexHtml: String): Dashboard {
         val meta = parseAccountMeta(indexHtml)
-        meta.agrmid?.let { agreementId = it }
+        val started = sessionEpoch.current()
+        if (sessionEpoch.isCurrent(started)) meta.agrmid?.let { agreementId = it }
         val accounts = if (meta.url != null && meta.crf != null && meta.agrmid != null) {
             try {
                 val grid = submit(
@@ -1059,21 +1157,25 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         )
     }
 
-    private suspend fun fetch(path: String, referer: String? = null, ajax: Boolean = false): Page =
-        withContext(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url(fullUrl(path))
-                .applyHeaders(referer, ajax)
-                .get()
-                .build()
-            http.newCall(request).execute().use { response ->
-                val html = response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
-                if (!response.isSuccessful) {
-                    throw httpError(response.code, html, response.request.url.toString())
-                }
-                Page(html, response.request.url.toString())
+    private suspend fun fetch(path: String, referer: String? = null, ajax: Boolean = false): Page {
+        val started = sessionEpoch.current()
+        val request = Request.Builder()
+            .url(fullUrl(path))
+            .applyHeaders(referer, ajax)
+            .get()
+            .build()
+        val page = executePage(http, request, started, cancelOnAbort = true) { response ->
+            val html = response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+            if (!response.isSuccessful) {
+                throw httpError(response.code, html, response.request.url.toString())
             }
+            Page(html, response.request.url.toString())
         }
+        if (!sessionEpoch.isCurrent(started)) {
+            throw CancellationException("Сессия кабинета сброшена")
+        }
+        return page
+    }
 
     private suspend fun submit(
         path: String,
@@ -1084,36 +1186,93 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         gatewayRedirect: Boolean = false,
         // false — неидемпотентный POST: обрыв не должен отправить форму повторно.
         retryOnFailure: Boolean = true,
-    ): Page = withContext(Dispatchers.IO) {
-        val body = FormBody.Builder().apply {
-            fields.forEach { (name, value) -> add(name, value) }
-        }.build()
-        val request = Request.Builder()
-            .url(fullUrl(path))
-            .applyHeaders(referer, ajax)
-            .post(body)
-            .apply {
-                if (gatewayRedirect) tag(GatewayRedirect::class.java, GatewayRedirect)
+    ): Page {
+        val submitOnce: suspend () -> Page = {
+            val started = sessionEpoch.current()
+            val body = FormBody.Builder().apply {
+                fields.forEach { (name, value) -> add(name, value) }
+            }.build()
+            val request = Request.Builder()
+                .url(fullUrl(path))
+                .applyHeaders(referer, ajax)
+                .post(body)
+                .apply {
+                    if (gatewayRedirect) tag(GatewayRedirect::class.java, GatewayRedirect)
+                }
+                .build()
+            val client = if (retryOnFailure) http else httpNoRetry
+            // Неидемпотентный POST нельзя бросать на полпути: иначе пароль на
+            // сайте уже новый, а ответ и запись в профиль теряются вместе с отменой.
+            val page = executePage(client, request, started, cancelOnAbort = retryOnFailure) { response ->
+                val finalUrl = response.request.url
+                // Переход на внешний шлюз: тело страницы оплаты нам не нужно
+                // (его откроет WebView), а скачивание могли задержать на минуты.
+                val gatewayPage = gatewayRedirect && response.isSuccessful &&
+                    !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
+                val html = if (gatewayPage) {
+                    ""
+                } else {
+                    response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+                }
+                if (!response.isSuccessful) {
+                    throw httpError(response.code, html, finalUrl.toString())
+                }
+                Page(html, finalUrl.toString())
             }
-            .build()
-        val client = if (retryOnFailure) http else httpNoRetry
-        client.newCall(request).execute().use { response ->
-            val finalUrl = response.request.url
-            // Переход на внешний шлюз: тело страницы оплаты нам не нужно
-            // (его откроет WebView), а скачивание могли задержать на минуты.
-            val gatewayPage = gatewayRedirect && response.isSuccessful &&
-                !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
-            val html = if (gatewayPage) {
-                ""
-            } else {
-                response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+            // GET чужой эпохи отбрасываем. Неидемпотентный POST уже мог сменить
+            // пароль на сайте: ответ отдаём, cookie чужой эпохи jar не пишет.
+            if (!sessionEpoch.isCurrent(started) && retryOnFailure) {
+                throw CancellationException("Сессия кабинета сброшена")
             }
-            if (!response.isSuccessful) {
-                throw httpError(response.code, html, finalUrl.toString())
-            }
-            Page(html, finalUrl.toString())
+            page
         }
+        return if (retryOnFailure) submitOnce() else withContext(NonCancellable) { submitOnce() }
     }
+
+    private suspend fun executePage(
+        client: OkHttpClient,
+        request: Request,
+        startedEpoch: Int,
+        cancelOnAbort: Boolean,
+        parse: (okhttp3.Response) -> Page,
+    ): Page {
+        val block: suspend () -> Page = {
+            withContext(Dispatchers.IO) {
+                requestEpoch.set(startedEpoch)
+                try {
+                    val call = client.newCall(request)
+                    val response = if (cancelOnAbort) {
+                        awaitCall(call)
+                    } else {
+                        call.execute()
+                    }
+                    response.use(parse)
+                } finally {
+                    requestEpoch.remove()
+                }
+            }
+        }
+        return if (cancelOnAbort) block() else withContext(NonCancellable) { block() }
+    }
+
+    private suspend fun awaitCall(call: okhttp3.Call): okhttp3.Response =
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            try {
+                val response = call.execute()
+                if (continuation.isActive) {
+                    continuation.resume(response)
+                } else {
+                    response.close()
+                }
+            } catch (exception: IOException) {
+                if (call.isCanceled()) {
+                    continuation.cancel(exception)
+                } else if (continuation.isActive) {
+                    continuation.resumeWithException(exception)
+                }
+            }
+        }
 
     private fun httpError(code: Int, html: String, url: String): Exception = when (code) {
         // 401/403 не всегда означают истёкшую сессию: так же отвечают
@@ -1505,7 +1664,7 @@ private fun parseBalance(html: String): BalanceResponse {
     }
 }
 
-private data class AccountMeta(val agrmid: String?, val url: String?, val crf: String?)
+internal data class AccountMeta(val agrmid: String?, val url: String?, val crf: String?)
 
 /**
  * Единственное место разбора номера договора из разметки: только цифры и
@@ -1515,14 +1674,82 @@ private data class AccountMeta(val agrmid: String?, val url: String?, val crf: S
 internal fun validAgreementId(raw: String?): String? =
     raw?.trim()?.takeIf { value -> value.isNotEmpty() && value != "0" && value.all { it.isDigit() } }
 
-private fun parseAccountMeta(html: String): AccountMeta {
-    val node = Jsoup.parse(html).selectFirst("a.show-vgroups") ?: return AccountMeta(null, null, null)
-    val id = node.attr("id")
-    return AccountMeta(
-        agrmid = validAgreementId(id.substringAfterLast('-').takeIf { id.contains('-') }),
-        url = node.attr("url").takeIf { it.isNotBlank() },
-        crf = node.attr("crf").takeIf { it.isNotBlank() },
+internal fun parseAccountMeta(html: String): AccountMeta {
+    val doc = Jsoup.parse(html)
+    val nodes = doc.select("a.show-vgroups")
+    if (nodes.isEmpty()) return AccountMeta(null, null, null)
+    val selected = validAgreementId(
+        doc.selectFirst("#locationsList option[selected]")?.attr("value"),
     )
+    val ids = nodes.mapNotNull { node ->
+        validAgreementId(node.attr("id").substringAfterLast('-').takeIf { node.attr("id").contains('-') })
+    }.distinct()
+    val agrmid = selected ?: ids.singleOrNull()
+    val node = nodes.firstOrNull { candidate ->
+        val id = validAgreementId(
+            candidate.attr("id").substringAfterLast('-').takeIf { candidate.attr("id").contains('-') },
+        )
+        agrmid != null && id == agrmid
+    } ?: nodes.first()
+    return AccountMeta(
+        agrmid = agrmid,
+        url = node?.attr("url")?.takeIf { it.isNotBlank() },
+        crf = node?.attr("crf")?.takeIf { it.isNotBlank() },
+    )
+}
+
+/**
+ * Успех смены тарифа: положительный маркер или возврат к списку учёток.
+ * Ошибка в .page-message без маркера больше не считается «запланировано».
+ */
+internal fun tariffChangeSucceeded(html: String, url: String): Boolean {
+    val client = CabinetClient()
+    if (html.contains("changeTarBtn")) return false
+    if (client.parseTariffChangeInfo(html) != null) return false
+    if (errorText(html) != null) return false
+    if (tariffChangeFailureText(html) != null && !tariffChangeSuccessText(html)) return false
+    if (looksLikeLogin(Page(html, url))) return false
+    if (tariffChangeSuccessText(html)) return true
+    val onTariffFlow = url.contains("tariffChanging", ignoreCase = true) ||
+        html.contains("tariffChanging", ignoreCase = true)
+    if (onTariffFlow && client.parseTariffChangeAccounts(html).isNotEmpty()) return true
+    return false
+}
+
+internal fun tariffChangeFailureText(html: String): String? {
+    errorText(html)?.let { return it }
+    val text = Jsoup.parse(html).selectFirst(".page-message")?.text()
+        ?.let(::normalizeAlert)
+        ?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val lower = text.lowercase()
+    return if (
+        lower.contains("не удалось") ||
+        lower.contains("ошиб") ||
+        lower.contains("невозмож") ||
+        lower.contains("нельзя")
+    ) {
+        text
+    } else {
+        null
+    }
+}
+
+private fun tariffChangeSuccessText(html: String): Boolean {
+    val nodes = Jsoup.parse(html).select(".alert-success, .alert, .page-message")
+    return nodes.any { node ->
+        val text = normalizeAlert(node.text()).lowercase()
+        if (text.isEmpty()) return@any false
+        if (text.contains("не удалось") || text.contains("ошиб")) return@any false
+        val aboutTariff = text.contains("тариф")
+        val done = text.contains("запланирован") ||
+            text.contains("изменен") ||
+            text.contains("изменён") ||
+            text.contains("сменен") ||
+            text.contains("сменён") ||
+            text.contains("успешн")
+        aboutTariff && done
+    }
 }
 
 private fun JsonObject.str(name: String): String? {

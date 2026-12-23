@@ -74,6 +74,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -155,6 +156,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -425,6 +427,7 @@ fun VidikonApp(
     val state = vm.uiState
     val context = LocalContext.current
     val notificationStore = remember { NotificationStateStore(context.applicationContext) }
+    var notificationPreferences by remember { mutableStateOf(NotificationPreferences()) }
     val securityStore = remember { SecurityStore(context.applicationContext) }
     // Последнее состояние, уже прочитанное в этом процессе: при повороте
     // не показываем пустой экран и не трогаем зашифрованное хранилище зря.
@@ -521,30 +524,11 @@ fun VidikonApp(
     // PIN запрашивается только при холодном старте: возврат из фона не запирает
     // приложение, поэтому таймер автоблокировки не нужен.
 
-    var notificationPreferences by remember { mutableStateOf(notificationStore.preferences()) }
     val previousToken = remember { mutableStateOf<String?>(null) }
 
-    // Разрешения при первой установке: сразу спрашиваем уведомления
-    // (Android 13+) и после согласия — исключение из оптимизации батареи.
-    val startupPermissionRequest = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) requestBatteryExemptionOnce(context, notificationStore)
-    }
+    // SharedPreferences на главном потоке дают jank: настройки читаем в фоне.
     LaunchedEffect(Unit) {
-        if (notificationStore.permissionRequestShown) return@LaunchedEffect
-        notificationStore.permissionRequestShown = true
-        val needDialog = Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        if (needDialog) {
-            startupPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            // Разрешение уже выдано системой или не требуется — просим батарею.
-            requestBatteryExemptionOnce(context, notificationStore)
-        }
+        notificationPreferences = withContext(Dispatchers.IO) { notificationStore.preferences() }
     }
 
     LaunchedEffect(state.token) {
@@ -563,9 +547,9 @@ fun VidikonApp(
             // Настройки уведомлений стираются при выходе; читаем их заново
             // при любой смене сессии, иначе после повторного входа экран
             // показывал бы переключатели прошлого абонента.
-            notificationPreferences = NotificationStateStore(
-                context.applicationContext,
-            ).preferences()
+            notificationPreferences = withContext(Dispatchers.IO) {
+                NotificationStateStore(context.applicationContext).preferences()
+            }
             previousToken.value = token
         }
     }
@@ -1226,6 +1210,7 @@ fun ForceChangePasswordScreen(
             label = { Text(stringResource(R.string.new_password_hint)) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -1237,6 +1222,7 @@ fun ForceChangePasswordScreen(
             label = { Text(stringResource(R.string.confirm_password_hint)) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
@@ -1301,6 +1287,7 @@ fun PasswordChangeContent(
             label = { Text("Текущий пароль") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             isError = currentError != null,
             supportingText = currentError?.let { { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
@@ -1314,6 +1301,7 @@ fun PasswordChangeContent(
             label = { Text("Новый пароль") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             isError = newPasswordError != null,
             supportingText = newPasswordError?.let { { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
@@ -1327,6 +1315,7 @@ fun PasswordChangeContent(
             label = { Text("Подтверждение пароля") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             isError = confirmError != null,
             supportingText = confirmError?.let { { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
@@ -1506,7 +1495,10 @@ fun TariffConfirmContent(
         }
     }
     // Дата не раньше 1-го числа следующего месяца (как на сайте).
-    val minMillis = remember { firstOfNextMonthUtcMillis() }
+    val moscowDay = cabinetCalendar().let {
+        it.get(Calendar.YEAR) * 10_000 + (it.get(Calendar.MONTH) + 1) * 100 + it.get(Calendar.DAY_OF_MONTH)
+    }
+    val minMillis = remember(moscowDay) { firstOfNextMonthUtcMillis() }
 
     Column(
         modifier = Modifier
@@ -1707,12 +1699,15 @@ fun MarketProductContent(product: MarketProduct?) {
     }
 }
 
-/** Первое число следующего месяца в UTC-миллисекундах (шкала DatePicker). */
-private fun firstOfNextMonthUtcMillis(): Long {
-    val today = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+/** Первое число следующего месяца по Москве, в UTC-мс шкалы DatePicker. */
+internal fun firstOfNextMonthUtcMillis(calendar: Calendar = cabinetCalendar()): Long {
+    val year = calendar.get(Calendar.YEAR)
+    val month = calendar.get(Calendar.MONTH) + 2
+    val nextYear = if (month > 12) year + 1 else year
+    val nextMonth = if (month > 12) 1 else month
     val next = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
         clear()
-        set(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1, 1)
+        set(nextYear, nextMonth - 1, 1)
     }
     return next.timeInMillis
 }
@@ -1757,7 +1752,7 @@ private fun TabLabel(text: String) {
         // это ограничение — подпись центрируется в своей колонке целиком,
         // без переноса и без обрезки.
         modifier = Modifier.requiredWidth(IntrinsicSize.Min),
-        overflow = TextOverflow.Visible,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -1934,6 +1929,7 @@ fun HomeScreen(
             HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
             HomeSubScreen.PASSWORD -> state.passwordChangeBusy
             HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
+            HomeSubScreen.TARIFF -> false
             HomeSubScreen.TARIFF_LIST -> state.tariffListBusy
             HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeBusy
             HomeSubScreen.HISTORY -> state.loading
@@ -1945,10 +1941,10 @@ fun HomeScreen(
             HomeSubScreen.PAY -> state.paymentForm != null
             HomeSubScreen.PROMISED -> state.promisedInfo != null
             HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
+            HomeSubScreen.TARIFF -> state.tariffAvailable != null
             HomeSubScreen.TARIFF_LIST -> state.tariffOptions.isNotEmpty()
             HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeInfo != null
-            HomeSubScreen.HISTORY -> state.payments.isNotEmpty() ||
-                state.promisedPayments.isNotEmpty()
+            HomeSubScreen.HISTORY -> state.paymentsLoaded
             // После ошибки каталог не считается загруженным: экран покажет
             // «Повторить», а эффект больше не перезапустится сам.
             HomeSubScreen.MARKET_ALBUMS ->
@@ -1972,6 +1968,7 @@ fun HomeScreen(
             HomeSubScreen.PROMISED -> vm.openPromisedPayment()
             HomeSubScreen.PASSWORD -> vm.openPasswordChange()
             HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
+            HomeSubScreen.TARIFF -> vm.checkTariffAvailability()
             HomeSubScreen.TARIFF_LIST -> vm.openTariffList()
             HomeSubScreen.MARKET_ALBUMS -> vm.openMarketAlbums()
             HomeSubScreen.HISTORY -> vm.loadAll()
@@ -2126,7 +2123,9 @@ fun HomeScreen(
                     profileCount = state.savedProfiles.size,
                     canAddProfile = state.savedProfiles.size < ProfileRules.MAX_PROFILES,
                     panelOpen = profilePanelOpen,
-                    busy = state.profileBusy || state.loading,
+                    busy = state.profileBusy || state.loading || state.paymentBusy ||
+                        state.passwordChangeBusy || state.voluntaryBusy ||
+                        state.tariffChangeBusy || state.tariffListBusy,
                     onAddProfile = {
                         profilePanelOpen = false
                         vm.clearProfileMessage()
@@ -2285,7 +2284,9 @@ fun HomeScreen(
                             liveAccounts = state.accounts,
                             liveProfile = state.profile,
                             liveAddress = connectionAddress,
-                            busy = state.profileBusy || state.loading,
+                            busy = state.profileBusy || state.loading || state.paymentBusy ||
+                        state.passwordChangeBusy || state.voluntaryBusy ||
+                        state.tariffChangeBusy || state.tariffListBusy,
                             onSwitch = { profileId -> vm.switchProfile(profileId) },
                             onTopUp = { suggestedSum ->
                                 vm.openPaymentForm(suggestedSum)
@@ -2614,7 +2615,9 @@ fun HomeScreen(
                 ProfilePanel(
                     profiles = state.savedProfiles,
                     activeId = state.activeProfileId,
-                    busy = state.profileBusy || state.loading,
+                    busy = state.profileBusy || state.loading || state.paymentBusy ||
+                        state.passwordChangeBusy || state.voluntaryBusy ||
+                        state.tariffChangeBusy || state.tariffListBusy,
                     onSelect = { profile ->
                         profilePanelOpen = false
                         vm.switchProfile(profile.id)
@@ -2969,6 +2972,7 @@ private fun AddProfileContent(
             singleLine = true,
             enabled = !busy,
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
@@ -3042,8 +3046,9 @@ private fun BalancePagerContent(
 
     // Активный профиль мог смениться из списка, уведомления или из-за ошибки
     // переключения — возвращаем карусель на фактически активную страницу.
-    LaunchedEffect(activeId, busy, profiles.size) {
-        if (busy) return@LaunchedEffect
+    val draggingNow by pagerState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(activeId, busy, profiles.size, draggingNow, pagerState.isScrollInProgress) {
+        if (busy || draggingNow || pagerState.isScrollInProgress) return@LaunchedEffect
         val target = profiles.indexOfFirst { it.id == activeId }
         if (target >= 0 && pagerState.currentPage != target) {
             pagerState.animateScrollToPage(target)
@@ -3653,7 +3658,7 @@ fun PaymentFormContent(
     }
     var email by remember(form.agrmid) { mutableStateOf("") }
     val minAmount = form.minAmount ?: 10.0
-    val parsedSum = parseMoney(sum)
+    val parsedSum = parseUserMoney(sum)
     // Email для чека обязателен: без него кабинет не сможет отправить чек,
     // поэтому пустое поле блокирует оплату. Введённый адрес проверяем сразу.
     val emailTrimmed = email.trim()
@@ -3756,7 +3761,7 @@ fun PromisedPaymentContent(
     var sum by remember(info.agrmid) { mutableStateOf(info.recommendedAmount.orEmpty()) }
     val min = parseMoney(info.minAmount)
     val max = parseMoney(info.maxAmount)
-    val parsedSum = parseMoney(sum)
+    val parsedSum = parseUserMoney(sum)
     val canPay = parsedSum != null && parsedSum > 0.0 &&
         (min == null || parsedSum >= min) &&
         (max == null || parsedSum <= max)
@@ -4291,7 +4296,7 @@ fun NotificationsContent(
                 )
             }
         } else {
-            items(vkPosts, key = { post -> post.id?.toString() ?: "${post.date}|${post.text.hashCode()}" }) { post ->
+            items(vkPosts, key = { post -> post.id?.toString() ?: "${post.date}|${post.text}" }) { post ->
                 val annotated = buildAnnotatedString {
                     append(post.text)
                     post.links.forEach { link ->
