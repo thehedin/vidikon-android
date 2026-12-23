@@ -43,10 +43,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -86,11 +90,31 @@ fun AppLockScreen(
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     var pin by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showWipeConfirm by remember { mutableStateOf(false) }
+    var lockoutMs by remember { mutableStateOf(0L) }
+    var biometricPrompt by remember { mutableStateOf<BiometricPrompt?>(null) }
+
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+        lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
+    }
+    LaunchedEffect(lockoutMs > 0) {
+        while (lockoutMs > 0) {
+            kotlinx.coroutines.delay(500)
+            lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
+            if (lockoutMs > 0) {
+                message = "Слишком много попыток. Повторите через ${(lockoutMs + 999) / 1000} с"
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { cancelBiometricPrompt(biometricPrompt) }
+    }
 
     val biometricReady = remember {
         settings.biometricEnabled &&
@@ -106,7 +130,7 @@ fun AppLockScreen(
     LaunchedEffect(biometricReady) {
         if (biometricReady && !biometricPromptShown) {
             biometricPromptShown = true
-            showBiometricPrompt(activity = activity, onSuccess = onUnlocked)
+            biometricPrompt = showBiometricPrompt(activity = activity, onSuccess = onUnlocked)
         }
     }
 
@@ -118,6 +142,7 @@ fun AppLockScreen(
                 val waitMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
                 busy = false
                 pin = ""
+                lockoutMs = waitMs
                 if (ok) {
                     onUnlocked()
                 } else {
@@ -154,6 +179,7 @@ fun AppLockScreen(
                     }
                 }
             }
+            .onPreviewKeyEvent { true }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
@@ -200,7 +226,7 @@ fun AppLockScreen(
             keys.forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     row.forEach { digit ->
-                        PinKey(digit = digit, enabled = !busy) {
+                        PinKey(digit = digit, enabled = !busy && lockoutMs <= 0) {
                             if (pin.length < 4) {
                                 pin += digit
                                 // Ошибка относилась к прошлой попытке.
@@ -215,7 +241,7 @@ fun AppLockScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Spacer(modifier = Modifier.size(72.dp))
-                PinKey(digit = "0", enabled = !busy) {
+                PinKey(digit = "0", enabled = !busy && lockoutMs <= 0) {
                     if (pin.length < 4) {
                         pin += "0"
                         message = null
@@ -239,7 +265,7 @@ fun AppLockScreen(
             if (biometricReady) {
                 TextButton(
                     onClick = {
-                        showBiometricPrompt(
+                        biometricPrompt = showBiometricPrompt(
                             activity = activity,
                             onSuccess = onUnlocked,
                         )
@@ -315,6 +341,7 @@ private fun SecurityStorageCorruptedScreen(
                     }
                 }
             }
+            .onPreviewKeyEvent { true }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
@@ -430,8 +457,8 @@ private fun PinKey(
 private fun showBiometricPrompt(
     activity: FragmentActivity?,
     onSuccess: () -> Unit,
-) {
-    if (activity == null) return
+): BiometricPrompt? {
+    if (activity == null) return null
     val prompt = BiometricPrompt(
         activity,
         ContextCompat.getMainExecutor(activity),
@@ -452,7 +479,24 @@ private fun showBiometricPrompt(
         .setConfirmationRequired(false)
         .build()
     runCatching { prompt.authenticate(info) }
+    return prompt
 }
+
+private fun cancelBiometricPrompt(prompt: BiometricPrompt?) {
+    runCatching { prompt?.cancelAuthentication() }
+}
+
+/** Пока замок на экране, нижний интерфейс не должен быть доступен TalkBack и фокусу. */
+internal fun Modifier.lockHidesUnderlyingUi(locked: Boolean): Modifier =
+    if (!locked) {
+        this
+    } else {
+        this
+            .semantics {
+                invisibleToUser()
+            }
+            .focusProperties { canFocus = false }
+    }
 
 private enum class SecurityDialog {
     ENABLE, AUTH_DISABLE, AUTH_CHANGE_PIN, SET_NEW_PIN, WIPE
@@ -465,10 +509,14 @@ fun SecurityContent(
     settings: SecuritySettings,
     onSettingsChanged: () -> Unit,
     onWipeAll: () -> Unit,
+    appLocked: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<SecurityDialog?>(null) }
+    LaunchedEffect(appLocked) {
+        if (appLocked) dialog = null
+    }
     // Сбой записи в EncryptedSharedPreferences/Keystore должен быть виден:
     // иначе настройка молча не сохраняется и переключатель «врёт».
     var storageError by remember { mutableStateOf(false) }
@@ -741,12 +789,18 @@ private fun PinAuthDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var lockoutMs by remember { mutableStateOf(0L) }
+    var biometricPrompt by remember { mutableStateOf<BiometricPrompt?>(null) }
     LaunchedEffect(Unit) {
         lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
+    }
+    LaunchedEffect(lockoutMs > 0) {
         while (lockoutMs > 0) {
             kotlinx.coroutines.delay(500)
             lockoutMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
         }
+    }
+    DisposableEffect(Unit) {
+        onDispose { cancelBiometricPrompt(biometricPrompt) }
     }
 
     AlertDialog(
@@ -787,7 +841,7 @@ private fun PinAuthDialog(
                     // остаётся запасным вариантом.
                     LaunchedEffect(biometricEnabled) {
                         if (activity != null) {
-                            showBiometricPrompt(
+                            biometricPrompt = showBiometricPrompt(
                                 activity = activity,
                                 onSuccess = onSuccess,
                             )
@@ -795,7 +849,7 @@ private fun PinAuthDialog(
                     }
                     TextButton(
                         onClick = {
-                            showBiometricPrompt(
+                            biometricPrompt = showBiometricPrompt(
                                 activity = activity,
                                 onSuccess = onSuccess,
                             )
