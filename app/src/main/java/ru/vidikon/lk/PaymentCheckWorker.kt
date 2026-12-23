@@ -106,28 +106,32 @@ class PaymentCheckWorker(
                             )
                         }
                         if (match != null) {
-                            // Абонента могли удалить, пока шли запросы: уведомление
-                            // с его договором и адресом показывать нельзя.
-                            if (profileId != LEGACY_PROFILE_ID &&
-                                profileStore.state().profiles.none { it.id == profileId }
-                            ) {
-                                return stillPending
-                            }
-                            // Уведомление — ответ на действие самого пользователя:
-                            // категория «Новые платежи» на него не влияет.
-                            if (preferences.master) {
-                                val profile = if (profileId == LEGACY_PROFILE_ID) {
-                                    null
-                                } else {
-                                    profileStore.state().profiles.firstOrNull { it.id == profileId }
+                            // Проверка профиля и показ идут под тем же lock, что и
+                            // wipe/удаление: иначе уведомление удалённого абонента
+                            // могло появиться после cancelProfile.
+                            synchronized(notificationStateLock) {
+                                if (WipeState.isPending(applicationContext) ||
+                                    (profileId != LEGACY_PROFILE_ID &&
+                                        profileStore.state().profiles.none { it.id == profileId })
+                                ) {
+                                    return stillPending
                                 }
-                                AppNotifications.showPaymentCredited(
-                                    context = applicationContext,
-                                    profileId = profileId,
-                                    contract = profile?.contract ?: credentials.first,
-                                    address = profile?.address,
-                                    amount = parseMoney(match.amount),
-                                )
+                                // Уведомление — ответ на действие самого пользователя:
+                                // категория «Новые платежи» на него не влияет.
+                                if (preferences.master) {
+                                    val profile = if (profileId == LEGACY_PROFILE_ID) {
+                                        null
+                                    } else {
+                                        profileStore.state().profiles.firstOrNull { it.id == profileId }
+                                    }
+                                    AppNotifications.showPaymentCredited(
+                                        context = applicationContext,
+                                        profileId = profileId,
+                                        contract = profile?.contract ?: credentials.first,
+                                        address = profile?.address,
+                                        amount = parseMoney(match.amount),
+                                    )
+                                }
                             }
                             // Снимок для списка профилей: зачисление меняет баланс.
                             if (profileId != LEGACY_PROFILE_ID) {
