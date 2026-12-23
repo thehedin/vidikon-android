@@ -276,15 +276,48 @@ internal fun matchPendingPayment(
 }
 
 /**
- * Статус записи не говорит об отказе/отмене. Пустой или неизвестный статус
- * не отбрасываем: лучше не показать ложное зачисление, чем потерять реальный
- * платёж.
+ * Ключ платежа, который закрыл бы открытую заявку. Пока заявка жива,
+ * периодическая проверка не должна помечать этот ключ увиденным.
+ */
+internal fun holdPendingPaymentKey(
+    payments: List<Payment>,
+    seenKeys: Set<String>,
+    startedAt: Long,
+    expectedSum: String? = null,
+): String? {
+    if (startedAt == 0L) return null
+    return matchPendingPayment(payments, seenKeys, startedAt, expectedSum)
+        ?.let { paymentKey(it) }
+}
+
+/** Слияние seen без ключа открытой заявки. */
+internal fun mergeSeenPaymentKeys(
+    known: List<String>,
+    seen: Set<String>,
+    holdKey: String?,
+    limit: Int = 500,
+): Set<String> {
+    val merged = (known + seen.sorted()).distinct().take(limit).toSet()
+    return if (holdKey != null) merged - holdKey else merged
+}
+
+/**
+ * Заявку закрывает только известный статус зачисления. Пустой статус
+ * (переименованная колонка) и неизвестная формулировка заявку не закрывают.
  */
 internal fun paymentIsCredited(status: String?): Boolean {
     val value = status?.trim()?.lowercase().orEmpty()
-    if (value.isEmpty()) return true
-    return listOf(
-        "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен",
-        "возврат", "отказ", "ожида", "обработ",
-    ).none { value.contains(it) }
+    // Пустой статус — колонка переименована или кабинет не отдал состояние.
+    // Неизвестное значение не закрывает заявку: лучше подождать явный статус,
+    // чем принять чужую или ещё не проведённую запись за зачисление.
+    if (value.isEmpty()) return false
+    if (listOf(
+            "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен",
+            "возврат", "отказ", "ожида", "обработ",
+        ).any { value.contains(it) }
+    ) {
+        return false
+    }
+    // Закрываем заявку только по известным формулировкам кабинета.
+    return listOf("принят", "выполнен", "зачисл", "провед", "оплачен").any { value.contains(it) }
 }

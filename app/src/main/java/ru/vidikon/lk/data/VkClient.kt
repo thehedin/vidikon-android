@@ -85,7 +85,21 @@ class VkClient {
             }
             response.body?.readTextLimited(MAX_VK_BYTES).orEmpty()
         }
+        // 200 со страницей капчи не содержит ленты: пустой список выглядел бы
+        // как «новостей нет», хотя ВК просто не отдал стену.
+        if (vkPageLooksLikeChallenge(html)) {
+            throw IOException("ВКонтакте запросил проверку. Откройте страницу сообщества позже.")
+        }
         resolveLinks(parseWallPosts(html, limit))
+    }
+
+    /** Капча или антибот ВК на ответе 200 без apiPrefetchCache. */
+    internal fun vkPageLooksLikeChallenge(html: String): Boolean {
+        if (html.contains("\"apiPrefetchCache\"")) return false
+        val lower = html.lowercase()
+        return lower.contains("captcha") ||
+            lower.contains("challenge") ||
+            (lower.contains("login.vk.") && lower.contains("act=login"))
     }
 
     internal fun parseWallPosts(html: String, limit: Int): List<VkPost> {

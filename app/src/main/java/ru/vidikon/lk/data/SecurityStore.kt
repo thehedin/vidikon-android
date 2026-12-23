@@ -31,7 +31,9 @@ class SecurityStore(context: Context) {
 
     private val appContext = context.applicationContext
 
-    private val prefs: SharedPreferences? by lazy {
+    // Отказ создания не кэшируем: разовый сбой Keystore не должен запирать
+    // защиту до перезапуска процесса. Повтор — через settings() / кнопку UI.
+    private val prefsCache = EncryptedPrefsCache {
         runCatching {
             EncryptedSharedPreferences.create(
                 appContext,
@@ -44,6 +46,9 @@ class SecurityStore(context: Context) {
             )
         }.getOrNull()
     }
+
+    private val prefs: SharedPreferences?
+        get() = prefsCache.get()
 
     fun settings(): SecuritySettings = synchronized(accessLock) {
         // Файлы защиты удалены при сбросе, но созданный экземпляр хранилища

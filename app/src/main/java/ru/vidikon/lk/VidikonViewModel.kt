@@ -150,6 +150,8 @@ data class UiState(
     val vkPosts: List<VkPost> = emptyList(),
     /** Первая попытка загрузки новостей завершилась (успешно или с ошибкой). */
     val vkLoaded: Boolean = false,
+    /** Ошибка ленты ВК (капча, сеть): пустой список сам по себе её не показывает. */
+    val vkMessage: String? = null,
     val pendingToken: String? = null,
     val passwordChangeForm: PasswordChangeForm? = null,
     val periodFrom: String = initialPeriod.first,
@@ -228,6 +230,8 @@ data class UiState(
     val profilesCanRollback: Boolean = false,
     /** Сырая повреждённая запись уже лежит в зашифрованном rescue. */
     val profilesCopySaved: Boolean = false,
+    /** EncryptedSharedPreferences профилей не открылось: список не пустой старт, нужен повтор. */
+    val profilesUnreadable: Boolean = false,
     val profileRecoveryBusy: Boolean = false,
     val profileRecoveryMessage: String? = null,
     /** Идёт автоматический вход по сохранённому профилю при старте:
@@ -270,6 +274,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private var sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var vkPostsJob: Job? = null
     private var wipeJob: Job? = null
+    /** Колбэк повторного logout во время уже идущей очистки. */
+    private var pendingWipeFinished: (() -> Unit)? = null
     /** Активная денежная операция: «Назад» не должен обнулять её busy. */
     private var paymentJob: Job? = null
     /** Опрос зачисления, пока открыт экран результата оплаты. */
@@ -357,6 +363,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 profilesDamaged = saved.damaged,
                 profilesCanRollback = saved.canRollback,
                 profilesCopySaved = saved.copySaved,
+                profilesUnreadable = !saved.readable,
                 wipeRecovered = startup.wipeRecovered,
             )
             // Расписание фоновых проверок — только при наличии абонентов:
@@ -367,7 +374,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             }
             // Пока запись повреждена, автовход сохранил бы профиль поверх
             // битых данных или показал бы пустой список как обычный старт.
-            if (saved.damaged) return@launch
+            if (saved.damaged || !saved.readable) return@launch
             val active = saved.state.active
             // Пользователь мог начать ручной вход, пока читались профили:
             // тогда автовход не должен подменять его попытку.
@@ -895,7 +902,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     promisedPayments = payments.promised,
                     profile = profile,
                 )
-                updateActiveSnapshot(dashboard, payments, profile)
+                updateActiveSnapshot(dashboard, payments, profile, generation)
             } catch (exception: SessionExpiredException) {
                 if (generation == loadGeneration) {
                     loseSession("Сессия истекла. Войдите в кабинет снова.")
@@ -1109,6 +1116,41 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }.also { tariffJob = it }
+    }
+
+    /**
+     * Повторное открытие формы подтверждения после смерти процесса:
+     * vgid/tarid сохраняет экран, сама форма в модели уже пустая.
+     */
+    fun restoreTariffConfirm(vgid: String, tarid: String) {
+        if (vgid.isBlank() || tarid.isBlank()) return
+        if (uiState.tariffChangeInfo != null || uiState.tariffChangeBusy) return
+        uiState = uiState.copy(tariffVgid = vgid)
+        selectTariff(
+            TariffOption(
+                tarid = tarid,
+                name = uiState.selectedTariff?.name.orEmpty(),
+                description = "",
+                fee = "",
+            ),
+        )
+    }
+
+    /** Повтор чтения профилей после разового сбоя EncryptedSharedPreferences. */
+    fun retryUnreadableProfiles() {
+        if (uiState.profileBusy || uiState.wipePending) return
+        uiState = uiState.copy(profileBusy = true, message = null)
+        viewModelScope.launch {
+            val inspection = withContext(Dispatchers.IO) { profileStore.inspection() }
+            applyInspection(inspection)
+            uiState = uiState.copy(profileBusy = false)
+            if (inspection.readable && !inspection.damaged) {
+                val active = inspection.state.active
+                if (active != null && uiState.token == null && uiState.pendingToken == null) {
+                    login(active.login, active.password, auto = true, silent = true)
+                }
+            }
+        }
     }
 
     fun selectTariff(option: TariffOption) {
@@ -1984,6 +2026,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             profilesDamaged = inspection.damaged,
             profilesCanRollback = inspection.canRollback,
             profilesCopySaved = inspection.copySaved,
+            profilesUnreadable = !inspection.readable,
             profilesLoaded = true,
         )
         if (inspection.state.profiles.isNotEmpty()) {
@@ -2558,7 +2601,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         dashboard: Dashboard,
         payments: PaymentsResponse,
         profile: ProfileInfo,
+        loadGenerationAtStart: Int,
     ) {
+        if (loadGenerationAtStart != loadGeneration) return
         val sessionLogin = uiState.sessionLogin.orEmpty()
         if (sessionLogin.isBlank()) return
         val activeId = withContext(Dispatchers.IO) {
@@ -2591,11 +2636,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             .firstOrNull()
             ?: sessionLogin
         // Поколение снимка: более старая загрузка не должна затереть
-        // результат новой, завершившись позже.
+        // результат новой, завершившись позже. loadGeneration отсекает
+        // снимок уже устаревшей загрузки кабинета.
         val snapshotGeneration = ++snapshotVersion
         val saved = withContext(Dispatchers.IO) {
             writeIfNotWiping {
                 if (snapshotGeneration != snapshotVersion) return@writeIfNotWiping null
+                if (loadGenerationAtStart != loadGeneration) return@writeIfNotWiping null
                 profileStore.updateSnapshot(
                     id = activeId,
                     contract = contract,
@@ -2609,6 +2656,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             }
         } ?: return
         if (snapshotGeneration != snapshotVersion) return
+        if (loadGenerationAtStart != loadGeneration) return
         if (isWipeActive()) return
         uiState = uiState.copy(
             savedProfiles = saved.profiles,
@@ -2757,13 +2805,23 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             while (true) {
                 try {
                     val posts = repository.vkPosts()
-                    if (posts.isNotEmpty()) uiState = uiState.copy(vkPosts = posts)
+                    if (posts.isNotEmpty()) {
+                        uiState = uiState.copy(vkPosts = posts, vkMessage = null)
+                    } else if (uiState.vkPosts.isEmpty()) {
+                        uiState = uiState.copy(vkMessage = null)
+                    }
                 } catch (exception: CancellationException) {
                     // Отмена цикла при выходе из кабинета — выходим сразу,
                     // не дожидаясь следующей итерации.
                     throw exception
                 } catch (exception: Exception) {
                     // Соцсеть может временно отдавать заглушку — оставляем прошлые посты.
+                    // Пустую ленту без сообщения нельзя выдавать за «новостей нет».
+                    if (uiState.vkPosts.isEmpty()) {
+                        uiState = uiState.copy(
+                            vkMessage = exception.message ?: "Не удалось загрузить новости",
+                        )
+                    }
                 }
                 // Отличаем «ещё грузится» от «загрузилось, но пусто»: иначе
                 // пустая лента навсегда показывает «загружаются…».
@@ -2805,7 +2863,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             profilesDamaged = saved.damaged,
             profilesCanRollback = saved.canRollback,
             profilesCopySaved = saved.copySaved,
+            profilesUnreadable = !saved.readable,
             notificationOpenPending = silent,
+            // Период истории выбирает пользователь: потеря сессии не должна
+            // возвращать его к трём месяцам по умолчанию.
+            periodFrom = uiState.periodFrom,
+            periodTo = uiState.periodTo,
             // Выход мог начаться раньше: не открываем вход заново, пока
             // очистка не завершена.
             wipePending = uiState.wipePending,
@@ -2825,7 +2888,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         successMessage: String? = null,
         onFinished: (() -> Unit)? = null,
     ) {
-        if (wipeJob?.isActive == true) return
+        if (wipeJob?.isActive == true) {
+            // Повторный выход во время очистки не должен запускать второй wipe
+            // и второй onFinished: колбэк выполнится один раз по завершении.
+            if (onFinished != null) pendingWipeFinished = onFinished
+            return
+        }
         // Маркер пишем ДО разрушения сессии: выход нельзя терять при уничтожении
         // ViewModel/процесса, а следующий холодный старт завершит wipe. Если
         // маркер не записался, ничего ещё не изменилось — остаёмся в кабинете
@@ -2900,7 +2968,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 // до конца (следующий холодный старт сделает это сам).
                 wipePending = !wiped,
             )
-            onFinished?.invoke()
+            val finished = onFinished ?: pendingWipeFinished
+            pendingWipeFinished = null
+            finished?.invoke()
         }
     }
 

@@ -31,6 +31,24 @@ import java.util.concurrent.TimeUnit
 internal fun cabinetCalendar(): Calendar =
     Calendar.getInstance(TimeZone.getTimeZone("Europe/Moscow"))
 
+/** Начало текущего месяца и сегодня в ISO кабинета, по московским суткам. */
+internal fun cabinetMonthRange(calendar: Calendar = cabinetCalendar()): Pair<String, String> {
+    val monthStartIso = String.format(
+        Locale.ROOT,
+        "%04d-%02d-01",
+        calendar.get(Calendar.YEAR),
+        calendar.get(Calendar.MONTH) + 1,
+    )
+    val todayIso = String.format(
+        Locale.ROOT,
+        "%04d-%02d-%02d",
+        calendar.get(Calendar.YEAR),
+        calendar.get(Calendar.MONTH) + 1,
+        calendar.get(Calendar.DAY_OF_MONTH),
+    )
+    return monthStartIso to todayIso
+}
+
 /**
  * Раз в час входит в кабинет сохранёнными данными и сравнивает
  * новости/баланс/платежи с последним увиденным состоянием.
@@ -174,20 +192,6 @@ class VidikonSyncWorker(
         // Если проверки для этого абонента не нужны — в кабинет не входим.
         if (!runPayments && !runBalance) return
 
-        val todayIso = String.format(
-            Locale.ROOT,
-            "%04d-%02d-%02d",
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH) + 1,
-            calendar.get(Calendar.DAY_OF_MONTH),
-        )
-        val monthStartIso = String.format(
-            Locale.ROOT,
-            "%04d-%02d-01",
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH) + 1,
-        )
-
         val repository = VidikonRepository()
         try {
             when (val result = repository.login(login, password)) {
@@ -209,8 +213,12 @@ class VidikonSyncWorker(
                     } else {
                         null
                     }
+                    // Даты считаем после сети: запрос мог пересечь полночь
+                    // или границу месяца, и выборка «текущего месяца» иначе
+                    // относилась бы уже к другому календарю, чем checkBalance.
+                    val monthRange = cabinetMonthRange()
                     val monthPayments = if (runBalance) {
-                        attemptOrNull { repository.payments(monthStartIso, todayIso) }?.items
+                        attemptOrNull { repository.payments(monthRange.first, monthRange.second) }?.items
                     } else {
                         null
                     }
@@ -480,8 +488,11 @@ class VidikonSyncWorker(
             // отмечаем baseline готовым, чтобы не потерять новые платежи.
             if (seen.isEmpty()) {
                 // Первый запуск или очистка: текущую историю (в том числе пустую)
-                // считаем уже увиденной.
-                state.seenPaymentKeys = mergePaymentKeys(known, emptySet())
+                // считаем уже увиденной. Ключ открытой заявки всё равно держим
+                // вне seen, иначе сопоставление не найдёт только что пришедший платёж.
+                val baseline = mergePaymentKeys(known, emptySet())
+                val holdKey = pendingHoldKey(state, payments, emptySet())
+                state.seenPaymentKeys = if (holdKey != null) baseline - holdKey else baseline
                 state.paymentBaselineReady = true
                 return
             }
@@ -491,12 +502,19 @@ class VidikonSyncWorker(
 
         // За время между проверками оплат могло быть несколько: показываем все новые,
         // объединяя их в одно уведомление.
+        val holdKey = pendingHoldKey(state, payments, seen)
         val fresh = payments
             .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
             .distinctBy { it.first }
-            .filter { (key, _) -> key !in seen }
+            .filter { (key, _) -> key !in seen && key != holdKey }
             .map { it.second }
-        if (fresh.isEmpty()) return
+        if (fresh.isEmpty()) {
+            // Даже без общего уведомления ключ заявки нельзя записывать в seen.
+            if (holdKey != null) {
+                state.seenPaymentKeys = mergePaymentKeys(known, seen) - holdKey
+            }
+            return
+        }
         // Если показать уведомление нельзя — не помечаем платежи увиденными.
         if (!AppNotifications.showPayment(
                 context = applicationContext,
@@ -508,7 +526,28 @@ class VidikonSyncWorker(
         ) {
             return
         }
-        state.seenPaymentKeys = mergePaymentKeys(known, seen)
+        // Пока висит заявка на оплату из приложения, ключ её платежа нельзя
+        // помечать увиденным: иначе сопоставление отфильтрует запись и
+        // экран результата будет ждать до истечения срока.
+        val merged = mergePaymentKeys(known, seen)
+        state.seenPaymentKeys = if (holdKey != null) merged - holdKey else merged
+    }
+
+    /**
+     * Ключ платежа, который закрыл бы текущую заявку. Его держим вне seen,
+     * пока заявка не сопоставлена под общим замком notificationStateLock.
+     */
+    private fun pendingHoldKey(
+        state: NotificationStateStore,
+        payments: List<Payment>,
+        seen: Set<String>,
+    ): String? {
+        return holdPendingPaymentKey(
+            payments = payments,
+            seenKeys = seen,
+            startedAt = state.pendingPaymentStartedAt,
+            expectedSum = state.pendingPaymentSum,
+        )
     }
 
     /** Свежие ключи идут первыми, давние ограничиваем по количеству. */
