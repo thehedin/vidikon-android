@@ -27,7 +27,9 @@ class ProfileStore(context: Context) {
 
     private val appContext = context.applicationContext
 
-    private val prefs: SharedPreferences? by lazy {
+    // Отказ создания не кэшируем: временный сбой Keystore не должен
+    // оставлять список абонентов нечитаемым до перезапуска процесса.
+    private val prefsCache = EncryptedPrefsCache {
         runCatching {
             EncryptedSharedPreferences.create(
                 appContext,
@@ -40,6 +42,9 @@ class ProfileStore(context: Context) {
             )
         }.getOrNull()
     }
+
+    private val prefs: SharedPreferences?
+        get() = prefsCache.get()
 
     /**
      * Последнее успешно прочитанное/записанное состояние. Возвращается, если
