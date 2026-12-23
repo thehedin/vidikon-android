@@ -67,6 +67,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -328,9 +329,16 @@ class MainActivity : FragmentActivity() {
             profileRequestVersion.intValue = savedInstanceState.getInt(KEY_PROFILE_VERSION, 0)
             requestedTab.value = restoreTab(savedInstanceState.getString(KEY_REQUESTED_TAB))
             requestedProfileId.value = savedInstanceState.getString(KEY_REQUESTED_PROFILE)
-            // After process death the launch intent can still carry a notification
-            // deep-link; apply it on top of the restored navigation state.
-            applyNotificationIntent(intent)
+            deepLinkConsumed = savedInstanceState.getBoolean(KEY_DEEP_LINK_CONSUMED, false)
+            // После смерти процесса исходный intent снова несёт extras.
+            // Повторно применяем только если deep-link ещё не был обработан.
+            if (shouldReapplyLaunchDeepLink(
+                    hasTabExtra = intent.hasExtra(AppNotifications.EXTRA_OPEN_TAB),
+                    alreadyConsumed = deepLinkConsumed,
+                )
+            ) {
+                applyNotificationIntent(intent)
+            }
         }
         setContent {
             MaterialTheme(colorScheme = VidikonColorScheme) {
@@ -345,7 +353,10 @@ class MainActivity : FragmentActivity() {
                         intent?.removeExtra(AppNotifications.EXTRA_PROFILE_ID)
                         profileRequestVersion.intValue += 1
                     },
-                    onTabRequestConsumed = { requestedTab.value = HomeTab.Balance },
+                    onTabRequestConsumed = {
+                        requestedTab.value = HomeTab.Balance
+                        deepLinkConsumed = true
+                    },
                     // Закрытие окна оплаты возвращает пользователя на вкладку
                     // «Баланс» — там же откроется итоговый экран.
                     onPaymentClosedToBalance = {
@@ -375,6 +386,7 @@ class MainActivity : FragmentActivity() {
         outState.putString(KEY_REQUESTED_TAB, requestedTab.value.name)
         outState.putString(KEY_REQUESTED_PROFILE, requestedProfileId.value)
         outState.putInt(KEY_PROFILE_VERSION, profileRequestVersion.intValue)
+        outState.putBoolean(KEY_DEEP_LINK_CONSUMED, deepLinkConsumed)
     }
 
     /**
@@ -394,6 +406,7 @@ class MainActivity : FragmentActivity() {
         intent.removeExtra(AppNotifications.EXTRA_PROFILE_ID)
         requestedTab.value = AppNotifications.tabFromExtra(tabExtra)
         requestedProfileId.value = profileExtra
+        deepLinkConsumed = false
         vm.beginNotificationOpen()
     }
 
@@ -405,7 +418,10 @@ class MainActivity : FragmentActivity() {
         const val KEY_REQUESTED_TAB = "requested_tab"
         const val KEY_REQUESTED_PROFILE = "requested_profile"
         const val KEY_PROFILE_VERSION = "profile_request_version"
+        const val KEY_DEEP_LINK_CONSUMED = "deep_link_consumed"
     }
+
+    private var deepLinkConsumed: Boolean = false
 }
 
 /**
@@ -603,12 +619,17 @@ fun VidikonApp(
         state.profilesLoaded,
         state.profileBusy,
         state.activeProfileId,
+        state.paymentBusy,
+        state.paymentGatewayUrl,
     ) {
         val id = requestedProfileId ?: run {
             profileSwitchAccepted = false
             return@LaunchedEffect
         }
         if (appLocked) return@LaunchedEffect
+        if (shouldDeferNotificationNavigation(state.paymentBusy, state.paymentGatewayUrl != null)) {
+            return@LaunchedEffect
+        }
         if (state.pendingToken != null) return@LaunchedEffect
         // На холодном старте профили ещё читаются в фоне: до первого ответа
         // хранилища «профиль не найден» — не факт, что он удалён.
@@ -649,10 +670,12 @@ fun VidikonApp(
         state.paymentGatewayUrl == null
     CabinetStatusBarAppearance(active = cabinetHeaderVisible)
 
+    val lockVisible = appLocked && (securitySettings.enabled || securitySettings.corrupted)
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().lockHidesUnderlyingUi(lockVisible)) {
             if (!securityLoaded) {
                 // Настройки замка ещё читаются в фоне: не показываем ни вход,
                 // ни данные, иначе при включённой защите контент мелькнёт
@@ -718,6 +741,7 @@ fun VidikonApp(
                         securitySettings = securitySettings,
                         onSecurityChanged = refreshSecurity,
                         onWipeAll = wipeAllData,
+                        appLocked = lockVisible,
                     )
                 }
                 // Автовход по сохранённому профилю или ещё читающиеся профили:
@@ -778,11 +802,16 @@ fun VidikonApp(
             state.paymentResult?.let { result ->
                 PaymentResultScreen(
                     result = result,
-                    onClose = { vm.dismissPaymentResult() },
+                    onClose = {
+                        vm.dismissPaymentResult()
+                        onPaymentClosedToBalance()
+                    },
                 )
             }
 
-            if (appLocked && (securitySettings.enabled || securitySettings.corrupted)) {
+            }
+
+            if (lockVisible) {
                 AppLockScreen(
                     store = securityStore,
                     settings = securitySettings,
@@ -1576,7 +1605,11 @@ fun TariffConfirmContent(
         }
         Button(
             onClick = { onSubmit(date) },
-            enabled = tariffDateAllowed(date, minMillis) && !state.tariffChangeBusy,
+            enabled = tariffSubmitEnabled(
+                dateAllowed = tariffDateAllowed(date, minMillis),
+                busy = state.tariffChangeBusy,
+                alreadySucceeded = state.tariffChangeMessageSuccess,
+            ),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Сменить")
@@ -1796,6 +1829,7 @@ fun HomeScreen(
     securitySettings: SecuritySettings,
     onSecurityChanged: () -> Unit,
     onWipeAll: () -> Unit,
+    appLocked: Boolean = false,
 ) {
     var tab by rememberSaveable(
         stateSaver = Saver<HomeTab, String>(
@@ -1837,8 +1871,7 @@ fun HomeScreen(
                 view.clearHistory()
                 view.clearCache(true)
                 WebStorage.getInstance().deleteAllData()
-                CookieManager.getInstance().removeAllCookies(null)
-                CookieManager.getInstance().flush()
+                expireWebViewCookies(view.url)
                 view.destroy()
             }
             webViewRef.value = null
@@ -1862,6 +1895,8 @@ fun HomeScreen(
         state.token,
         state.pendingToken,
         state.notificationOpenPending,
+        state.paymentBusy,
+        state.paymentGatewayUrl,
     ) {
         // Холодный старт: версия уже «обработана», но deep-link ещё держится —
         // применяем вкладку сразу после подтверждения сессии.
@@ -1871,6 +1906,10 @@ fun HomeScreen(
         // Из уведомления вкладку запросили до подтверждения сессии. Ждём токен,
         // иначе автологин/смена пароля перезаписали бы deep-link на «Баланс».
         if (state.token == null || state.pendingToken != null) return@LaunchedEffect
+        // Пока открыт шлюз или идёт отправка оплаты, deep-link не закрывает окно.
+        if (shouldDeferNotificationNavigation(state.paymentBusy, state.paymentGatewayUrl != null)) {
+            return@LaunchedEffect
+        }
         handledTabVersion.intValue = tabRequestVersion
         tab = initialTab
         // Уход с подэкрана по уведомлению должен закрыть формы так же, как «Назад».
@@ -2007,7 +2046,7 @@ fun HomeScreen(
         val busy = state.paymentBusy || state.passwordChangeBusy ||
             state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy ||
             state.marketAlbumsBusy || state.marketProductsBusy
-        if (!busy) {
+        if (closeSubScreenAllowed(busy, state.loading)) {
             when {
                 subScreen == HomeSubScreen.MARKET_PRODUCT -> {
                     // С карточки товара «Назад» ведёт к списку товаров подборки.
@@ -2151,7 +2190,8 @@ fun HomeScreen(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 16.dp)
-                    .padding(top = 12.dp, bottom = 16.dp),
+                    .padding(top = 12.dp, bottom = 16.dp)
+                    .then(if (subScreen != null) Modifier.navigationBarsPadding() else Modifier),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (subScreen == null) {
@@ -2379,6 +2419,7 @@ fun HomeScreen(
                             settings = securitySettings,
                             onSettingsChanged = onSecurityChanged,
                             onWipeAll = onWipeAll,
+                            appLocked = appLocked,
                         )
                     }
                 }
@@ -2576,10 +2617,22 @@ fun HomeScreen(
         }
     }
 
-    if (confirmLogout) {
+    if (appLocked) {
+        confirmLogout = false
+        pendingRemoval = null
+        profilePanelOpen = false
+    }
+
+    if (confirmLogout && !appLocked) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text("Выйти из всех профилей?") },
+            text = {
+                Text(
+                    "Будут удалены все сохранённые абоненты, пароли, " +
+                        "настройки уведомлений и вход по PIN-коду.",
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -2599,7 +2652,7 @@ fun HomeScreen(
         )
     }
 
-    pendingRemoval?.let { profile ->
+    pendingRemoval?.takeIf { !appLocked }?.let { profile ->
         AlertDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text("Удалить абонента?") },
@@ -4056,7 +4109,11 @@ fun VoluntaryBlockContent(
 
             Button(
                 onClick = { onSubmit(startDate, endDate, duration) },
-                enabled = !busy && startDateAllowed,
+                enabled = voluntarySubmitEnabled(
+                    busy = busy,
+                    startDateAllowed = startDateAllowed,
+                    completed = completed,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Назначить блокировку")
@@ -4272,7 +4329,9 @@ fun NotificationSettingsContent(
     val masterOn = preferences.master && systemEnabled
 
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -4605,6 +4664,16 @@ private fun SiteWebView(
                     override fun onPageFinished(view: WebView?, pageUrl: String?) {
                         onCanGoBackChanged(view?.canGoBack() == true)
                     }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: android.webkit.WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            onCanGoBackChanged(view?.canGoBack() == true)
+                        }
+                    }
                 }
                 onWebViewCreated(this)
                 tag = "$url|$profileKey"
@@ -4622,8 +4691,7 @@ private fun SiteWebView(
                 view.clearHistory()
                 view.clearCache(true)
                 WebStorage.getInstance().deleteAllData()
-                CookieManager.getInstance().removeAllCookies(null)
-                CookieManager.getInstance().flush()
+                expireWebViewCookies(url)
                 view.tag = tagKey
                 view.loadUrl(url)
             }
@@ -4728,9 +4796,9 @@ private fun PaymentGatewayScreen(
                         ): Boolean {
                             if (target == null) return false
                             val uri = target.toUri()
-                            // Любой переход основного кадра внутри шлюза —
-                            // признак того, что пользователь начал оплату.
-                            if (mainFrame) progressed = true
+                            if (paymentGatewayProgressed(url, target, mainFrame)) {
+                                progressed = true
+                            }
                             if (uri.host?.equals(CABINET_HOST, ignoreCase = true) == true) {
                                 // Возврат шлюза на кабинет (даже в подрамнике):
                                 // платёжная сессия завершена, окно больше не нужно.
@@ -4760,6 +4828,16 @@ private fun PaymentGatewayScreen(
                         @Suppress("deprecation")
                         override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
                             handleNavigation(url, mainFrame = true)
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: android.webkit.WebResourceError?,
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                progress = 0
+                            }
+                        }
                     }
                     webViewRef.value = this
                     // Только https: адрес шлюза уже проверен в кабинете,
@@ -4776,6 +4854,7 @@ private fun PaymentGatewayScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colorResource(R.color.start_background))
+                .navigationBarsPadding()
                 .padding(16.dp),
         ) {
             TextButton(
@@ -4808,11 +4887,23 @@ private fun PaymentGatewayScreen(
             // Данные карты/сессии шлюза не должны пережить окно оплаты:
             // cookie, localStorage и IndexedDB. Основную сессию кабинета это
             // не задевает: она живёт в OkHttp.
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
+            expireWebViewCookies(url)
             WebStorage.getInstance().deleteAllData()
         }
     }
+}
+
+/** Стирает cookie только указанного адреса, не трогая остальные WebView. */
+private fun expireWebViewCookies(pageUrl: String?) {
+    val manager = CookieManager.getInstance()
+    val cookies = pageUrl?.let { manager.getCookie(it) }.orEmpty()
+    cookies.split(';').forEach { part ->
+        val name = part.substringBefore('=').trim()
+        if (name.isNotEmpty() && pageUrl != null) {
+            manager.setCookie(pageUrl, "$name=; Max-Age=0")
+        }
+    }
+    manager.flush()
 }
 
 /**
@@ -4836,6 +4927,7 @@ private fun PaymentResultScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(24.dp),
         ) {
             Spacer(Modifier.height(56.dp))
