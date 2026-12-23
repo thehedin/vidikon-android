@@ -135,4 +135,32 @@ class PendingPaymentMatchTest {
         )
         assertEquals("22", match?.paymentId)
     }
+
+    @Test
+    fun `чужой платёж другой суммы того же дня не закрывает заявку`() {
+        val payments = listOf(
+            payment("15 декабря 2026", "250,00", paymentId = "22"),
+            payment("15 декабря 2026", "80,00", paymentId = "23"),
+        )
+        assertNull(
+            matchPendingPayment(
+                payments,
+                seenKeys = emptySet(),
+                startedAt = startedAt,
+                expectedSum = "100,00",
+            ),
+        )
+    }
+
+    @Test
+    fun `единственный платёж с изменённой суммой закрывает заявку`() {
+        val payments = listOf(payment("16 декабря 2026", "250,00", paymentId = "11"))
+        val match = matchPendingPayment(
+            payments,
+            seenKeys = emptySet(),
+            startedAt = startedAt,
+            expectedSum = "100,00",
+        )
+        assertEquals("11", match?.paymentId)
+    }
 }

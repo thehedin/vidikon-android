@@ -145,6 +145,8 @@ data class UiState(
     val balance: BalanceResponse? = null,
     val accounts: List<ServiceAccount> = emptyList(),
     val payments: List<Payment> = emptyList(),
+    /** История уже приходила с кабинета: пустой список — законный ответ. */
+    val paymentsLoaded: Boolean = false,
     val promisedPayments: List<Payment> = emptyList(),
     val profile: ProfileInfo? = null,
     val vkPosts: List<VkPost> = emptyList(),
@@ -633,10 +635,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         sessionScope.launch {
             uiState = uiState.copy(loading = true, message = null)
             try {
-                when (val result = repository.changePassword(pending, current, newPassword, confirm)) {
+                // POST смены пароля нельзя бросать отменой: сайт уже мог принять
+                // новый пароль, а профиль ещё не записан.
+                when (val result = withContext(NonCancellable) {
+                    repository.changePassword(pending, current, newPassword, confirm)
+                }) {
                     is LoginResult.Success -> {
                         val loginName = uiState.sessionLogin.orEmpty()
-                        val saved = withContext(Dispatchers.IO) {
+                        val saved = withContext(NonCancellable + Dispatchers.IO) {
                             saveProfileAfterLogin(loginName, newPassword)
                         }
                         if (!isCurrent(epoch)) return@launch
@@ -810,20 +816,22 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             uiState = uiState.copy(passwordChangeBusy = true, passwordChangeMessage = null)
             try {
                 when (
-                    val result = repository.changePasswordInSession(
-                        form = form,
-                        currentPassword = current,
-                        newPassword = newPassword,
-                        confirmPassword = confirm,
-                        login = uiState.sessionLogin.orEmpty(),
-                    )
+                    val result = withContext(NonCancellable) {
+                        repository.changePasswordInSession(
+                            form = form,
+                            currentPassword = current,
+                            newPassword = newPassword,
+                            confirmPassword = confirm,
+                            login = uiState.sessionLogin.orEmpty(),
+                        )
+                    }
                 ) {
                     is PasswordChangeResult.Changed -> {
                         // Кабинет разорвал прежнюю сессию сразу после смены,
                         // поэтому клиент уже вышел и вошёл заново новым паролем.
                         // Сохраняем пароль в профиле и применяем новую сессию.
                         val loginName = uiState.sessionLogin.orEmpty()
-                        val saved = withContext(Dispatchers.IO) {
+                        val saved = withContext(NonCancellable + Dispatchers.IO) {
                             saveProfileAfterLogin(loginName, newPassword)
                         }
                         if (!applySessionSuccess(loginName, newPassword, result.session, saved)) {
@@ -900,6 +908,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     accounts = dashboard.accounts,
                     payments = payments.items,
                     promisedPayments = payments.promised,
+                    paymentsLoaded = true,
                     profile = profile,
                 )
                 updateActiveSnapshot(dashboard, payments, profile, generation)
@@ -933,6 +942,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     loading = false,
                     payments = result.items,
                     promisedPayments = result.promised,
+                    paymentsLoaded = true,
                 )
             } catch (exception: SessionExpiredException) {
                 if (generation == loadGeneration) {
@@ -1084,6 +1094,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             selectedTariff = null,
             tariffChangeInfo = null,
             tariffChangeMessage = null,
+            tariffChangeMessageSuccess = false,
+            tariffAvailable = null,
         )
     }
 
@@ -1443,12 +1455,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     fun submitVoluntaryBlock(startDate: String, endDate: String, duration: Int) {
         if (uiState.voluntaryBusy) return
         val form = uiState.voluntaryForm ?: return
+        // Busy до launch: второй тап до перерисовки иначе отправит форму ещё раз.
+        uiState = uiState.copy(
+            voluntaryBusy = true,
+            voluntaryMessage = null,
+            voluntaryCompleted = false,
+        )
         sessionScope.launch {
             uiState = uiState.copy(
                 voluntaryBusy = true,
                 voluntaryMessage = null,
-                // Новая попытка не должна выглядеть как уже успешная: иначе
-                // ошибка следующей попытки рисовалась бы зелёным цветом.
                 voluntaryCompleted = false,
             )
             try {
@@ -1482,6 +1498,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // израсходовать ещё одну доступную блокировку.
         if (uiState.voluntaryBusy) return
         val preview = uiState.voluntaryPreview ?: return
+        uiState = uiState.copy(voluntaryBusy = true, voluntaryMessage = null)
         sessionScope.launch {
             uiState = uiState.copy(voluntaryBusy = true, voluntaryMessage = null)
             try {
@@ -1597,9 +1614,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         if (creditCheckJob?.isActive == true) return
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
-        val startedAt = store.pendingPaymentStartedAt
+        val startedAt = synchronized(notificationStateLock) { store.pendingPaymentStartedAt }
         if (startedAt == 0L) return
-        if (System.currentTimeMillis() - startedAt >= PAYMENT_PENDING_TTL_MS) {
+        if (pendingPaymentExpired(startedAt, System.currentTimeMillis(), PAYMENT_PENDING_TTL_MS)) {
             // Срок истёк: не показываем «не зачислено» и не запускаем опрос.
             synchronized(notificationStateLock) {
                 if (store.pendingPaymentStartedAt == startedAt) {
@@ -1616,6 +1633,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             var balanceText: String? = null
             try {
                 val payments = readSession { repository.paymentHistory() }
+                if (pendingPaymentExpired(startedAt, System.currentTimeMillis(), PAYMENT_PENDING_TTL_MS)) {
+                    synchronized(notificationStateLock) {
+                        if (store.pendingPaymentStartedAt == startedAt) {
+                            store.pendingPaymentSum = null
+                            store.pendingPaymentStartedAt = 0L
+                        }
+                    }
+                    return@launch
+                }
                 synchronized(notificationStateLock) {
                     // Пока шёл запрос, заявку могли уже закрыть (опрос,
                     // воркер): не публикуем по ней устаревший «не зачислено».
@@ -1713,11 +1739,6 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         )
                         if (match != null) {
                             credited = match
-                            val known = payments.mapNotNull { paymentKey(it) }
-                            store.seenPaymentKeys =
-                                (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
-                            store.pendingPaymentSum = null
-                            store.pendingPaymentStartedAt = 0L
                         }
                     }
                     if (credited != null) {
@@ -1739,12 +1760,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         )
                         // Показ под тем же lock, что и wipe: иначе уведомление
                         // могло появиться после очистки данных абонента.
-                        synchronized(notificationStateLock) {
-                            // Категория «Новые платежи» на зачисление не влияет,
-                            // но общий переключатель выключает всё.
-                            if (!WipeState.isPending(getApplication()) &&
-                                NotificationStateStore(getApplication()).preferences().master
-                            ) {
+                        val master = NotificationStateStore(getApplication()).preferences().master
+                        val shown = synchronized(notificationStateLock) {
+                            if (WipeState.isPending(getApplication())) {
+                                false
+                            } else if (!master) {
+                                true
+                            } else {
                                 AppNotifications.showPaymentCredited(
                                     context = getApplication(),
                                     profileId = profileId,
@@ -1752,6 +1774,17 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                                     address = profile?.address,
                                     amount = parseMoney(credited?.amount),
                                 )
+                            }
+                        }
+                        if (shown) {
+                            synchronized(notificationStateLock) {
+                                if (store.pendingPaymentStartedAt == startedAt) {
+                                    val known = payments.mapNotNull { paymentKey(it) }
+                                    store.seenPaymentKeys =
+                                        (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
+                                    store.pendingPaymentSum = null
+                                    store.pendingPaymentStartedAt = 0L
+                                }
                             }
                         }
                         break
@@ -1808,12 +1841,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         if (creditCheckJob?.isActive == true) return
         val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
         val store = NotificationStateStore(getApplication(), profileId)
-        val startedAt = store.pendingPaymentStartedAt
+        val startedAt = synchronized(notificationStateLock) { store.pendingPaymentStartedAt }
         if (startedAt == 0L || uiState.token == null) return
         creditCheckJob = sessionScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                if (now - startedAt >= PAYMENT_PENDING_TTL_MS) {
+                if (pendingPaymentExpired(startedAt, now, PAYMENT_PENDING_TTL_MS)) {
                     // Срок истёк: шлюз, скорее всего, покинули без оплаты.
                     synchronized(notificationStateLock) {
                         if (store.pendingPaymentStartedAt == startedAt) {
@@ -1824,23 +1857,24 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 val payments = readSession { repository.paymentHistory() }
+                if (pendingPaymentExpired(startedAt, System.currentTimeMillis(), PAYMENT_PENDING_TTL_MS)) {
+                    synchronized(notificationStateLock) {
+                        if (store.pendingPaymentStartedAt == startedAt) {
+                            store.pendingPaymentSum = null
+                            store.pendingPaymentStartedAt = 0L
+                        }
+                    }
+                    return@launch
+                }
                 var credited: Payment? = null
                 synchronized(notificationStateLock) {
                     if (store.pendingPaymentStartedAt != startedAt) return@launch
-                    val match = matchPendingPayment(
+                    credited = matchPendingPayment(
                         payments = payments,
                         seenKeys = store.seenPaymentKeys,
                         startedAt = startedAt,
                         expectedSum = store.pendingPaymentSum,
                     )
-                    if (match != null) {
-                        credited = match
-                        val known = payments.mapNotNull { paymentKey(it) }
-                        store.seenPaymentKeys =
-                            (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
-                        store.pendingPaymentSum = null
-                        store.pendingPaymentStartedAt = 0L
-                    }
                 }
                 if (credited != null) {
                     val dashboard = readSession { repository.dashboard() }
@@ -1849,10 +1883,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         accounts = dashboard.accounts,
                     )
                     val profile = uiState.activeProfile
-                    synchronized(notificationStateLock) {
-                        if (!WipeState.isPending(getApplication()) &&
-                            NotificationStateStore(getApplication()).preferences().master
-                        ) {
+                    val master = NotificationStateStore(getApplication()).preferences().master
+                    val shown = synchronized(notificationStateLock) {
+                        if (WipeState.isPending(getApplication())) {
+                            false
+                        } else if (!master) {
+                            true
+                        } else {
                             AppNotifications.showPaymentCredited(
                                 context = getApplication(),
                                 profileId = profileId,
@@ -1860,6 +1897,17 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                                 address = profile?.address,
                                 amount = parseMoney(credited?.amount),
                             )
+                        }
+                    }
+                    if (shown) {
+                        synchronized(notificationStateLock) {
+                            if (store.pendingPaymentStartedAt == startedAt) {
+                                val known = payments.mapNotNull { paymentKey(it) }
+                                store.seenPaymentKeys =
+                                    (known + store.seenPaymentKeys.sorted()).distinct().take(500).toSet()
+                                store.pendingPaymentSum = null
+                                store.pendingPaymentStartedAt = 0L
+                            }
                         }
                     }
                 }
@@ -2723,7 +2771,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     private fun isSessionBusy(): Boolean =
         uiState.loading || uiState.passwordChangeBusy || uiState.paymentBusy ||
-            uiState.voluntaryBusy || uiState.profileBusy
+            uiState.voluntaryBusy || uiState.profileBusy ||
+            uiState.tariffListBusy || uiState.tariffChangeBusy
 
     private fun restartSessionScope() {
         // Инвалидируем уже начатые загрузки, даже если они успели пережить
