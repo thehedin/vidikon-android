@@ -121,8 +121,11 @@ class CabinetClient {
             }
         }
 
-        override fun loadForRequest(url: HttpUrl): List<Cookie> =
-            synchronized(cookieStore) {
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val started = requestEpoch.get()
+            // Запрос чужой эпохи не должен уносить cookie уже сброшенной сессии.
+            if (started != null && !sessionEpoch.isCurrent(started)) return emptyList()
+            return synchronized(cookieStore) {
                 val now = System.currentTimeMillis()
                 // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
                 // иначе хранилище растёт, а при скачке часов старое значение
@@ -138,6 +141,7 @@ class CabinetClient {
                     // должны идти первыми, иначе сервер прочитает устаревшую.
                     .sortedByDescending { it.path.length }
             }
+        }
     }
 
     /** Метка запроса, которому разрешён переход на внешний платёжный шлюз. */
@@ -335,6 +339,7 @@ class CabinetClient {
         newPassword: String,
         confirmPassword: String,
     ): LoginResult {
+        val startedEpoch = sessionEpoch.current()
         val pending = pendingChanges[pendingToken]
             ?: return LoginResult.Failure("Нет активной сессии смены пароля")
         if (newPassword != confirmPassword) {
@@ -357,6 +362,10 @@ class CabinetClient {
             referer = "$BASE_URL/api.php?r=password/index",
             retryOnFailure = false,
         )
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return LoginResult.Failure("Сессия кабинета сброшена")
+        }
         if (looksLikeLogin(response)) {
             // Кабинет обрывает сессию сразу после успешной смены пароля и отдаёт
             // страницу входа. Явно выходим (login() очищает cookie) и входим
@@ -367,6 +376,7 @@ class CabinetClient {
                 newPassword = newPassword,
                 currentPassword = currentPassword,
                 alreadyLocked = true,
+                startedEpoch = startedEpoch,
             ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
         }
         // Валидация не прошла: кабинет снова показывает ту же форму.
@@ -396,6 +406,7 @@ class CabinetClient {
             newPassword = newPassword,
             currentPassword = currentPassword,
             alreadyLocked = true,
+            startedEpoch = startedEpoch,
         ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
     }
 
@@ -429,7 +440,12 @@ class CabinetClient {
         newPassword: String,
         currentPassword: String?,
         alreadyLocked: Boolean = false,
+        startedEpoch: Int = sessionEpoch.current(),
     ): LoginResult {
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return LoginResult.Failure("Сессия кабинета сброшена")
+        }
         val verified = attemptLogin(loginName, newPassword, alreadyLocked)
         if (verified is LoginResult.Success) return verified
         if (verified is LoginResult.PasswordChangeRequired) {
@@ -523,6 +539,7 @@ class CabinetClient {
         confirmPassword: String,
         loginName: String,
     ): PasswordChangeResult {
+        val startedEpoch = sessionEpoch.current()
         if (newPassword != confirmPassword) {
             return PasswordChangeResult.Failure("Пароли не совпадают")
         }
@@ -543,6 +560,10 @@ class CabinetClient {
             referer = "$BASE_URL/api.php?r=password/index",
             retryOnFailure = false,
         )
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return PasswordChangeResult.Failure("Сессия кабинета сброшена")
+        }
         if (looksLikeLogin(response)) {
             // После успешной смены кабинет сразу разрывает сессию и возвращает
             // на страницу входа. Явно выходим и входим заново с новым паролем,
@@ -552,6 +573,7 @@ class CabinetClient {
                 newPassword = newPassword,
                 currentPassword = currentPassword,
                 alreadyLocked = true,
+                startedEpoch = startedEpoch,
             ).toPasswordChangeResult()
         }
         // При ошибке валидации кабинет снова отдаёт ту же форму.
@@ -580,6 +602,7 @@ class CabinetClient {
             newPassword = newPassword,
             currentPassword = currentPassword,
             alreadyLocked = true,
+            startedEpoch = startedEpoch,
         ).toPasswordChangeResult()
     }
 

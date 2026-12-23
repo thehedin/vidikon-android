@@ -31,4 +31,17 @@ class EncryptedPrefsCacheTest {
         assertNull(cache.get())
         assertEquals(2, attempts)
     }
+
+    @Test
+    fun `invalidate drops cached store so the next open can retry`() {
+        var attempts = 0
+        val cache = EncryptedPrefsCache {
+            attempts++
+            "store-$attempts"
+        }
+        assertEquals("store-1", cache.get())
+        cache.invalidate()
+        assertEquals("store-2", cache.get())
+        assertEquals(2, attempts)
+    }
 }

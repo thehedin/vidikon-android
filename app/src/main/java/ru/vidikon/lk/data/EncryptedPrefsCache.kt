@@ -25,4 +25,11 @@ internal class EncryptedPrefsCache<T : Any>(
             return opened
         }
     }
+
+    /** После удаления файлов старый экземпляр больше не отдаём. */
+    fun invalidate() {
+        synchronized(this) {
+            cached = null
+        }
+    }
 }

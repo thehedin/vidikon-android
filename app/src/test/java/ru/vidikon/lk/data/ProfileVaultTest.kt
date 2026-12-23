@@ -169,6 +169,27 @@ class ProfileVaultTest {
     }
 
     @Test
+    fun `rollback skips a damaged backup and keeps the first rescue`() {
+        val blobs = MemoryBlobs()
+        val vault = ProfileVault(blobs)
+        val healthy = ProfileCodec.encode(ProfileState(listOf(profile("1", "saved")), "1"))
+        blobs.values[ProfileVault.KEY_STATE] = "{broken"
+        blobs.values[ProfileVault.KEY_BACKUP] = "{also-broken"
+        blobs.values[ProfileVault.KEY_RESCUE] = healthy
+
+        val restored = vault.rollback()
+        assertNotNull(restored)
+        assertFalse(restored!!.damaged)
+        assertEquals(listOf("saved"), restored.state.profiles.map { it.login })
+
+        blobs.values[ProfileVault.KEY_STATE] = "{broken-again"
+        assertTrue(vault.saveCopy())
+        assertEquals(healthy, blobs.values[ProfileVault.KEY_RESCUE])
+        assertTrue(vault.resetDamaged())
+        assertEquals(healthy, blobs.values[ProfileVault.KEY_RESCUE])
+    }
+
+    @Test
     fun `duplicates do not drop the remaining profiles`() {
         val raw = """
             {"version":1,"profiles":[
