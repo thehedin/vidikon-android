@@ -439,6 +439,9 @@ class VidikonSyncWorker(
             account to rent
         }
         if (unparsedRent && rents.isEmpty()) return
+        // Часть абонплат не разобралась: сумма неполная, ложное
+        // «Денег недостаточно» показывать нельзя и паузу на месяц не ставим.
+        if (!shouldNotifyInsufficientFunds(unparsedRent)) return
 
         // Держим метки только текущего месяца.
         state.notifiedInsufficient = state.notifiedInsufficient

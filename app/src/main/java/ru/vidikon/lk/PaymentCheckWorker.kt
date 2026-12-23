@@ -168,11 +168,11 @@ class PaymentCheckWorker(
                                 if (!WipeState.isPending(applicationContext) &&
                                     state.pendingPaymentStartedAt == startedAt
                                 ) {
-                                    val known = payments.mapNotNull { paymentKey(it) }
-                                    state.seenPaymentKeys =
-                                        (known + state.seenPaymentKeys.sorted()).distinct()
-                                            .take(MAX_PAYMENT_KEYS_LIMIT)
-                                            .toSet()
+                                    state.seenPaymentKeys = seenKeysAfterShownPayment(
+                                        state.seenPaymentKeys,
+                                        match,
+                                        MAX_PAYMENT_KEYS_LIMIT,
+                                    )
                                     state.pendingPaymentSum = null
                                     state.pendingPaymentStartedAt = 0L
                                 }
@@ -310,8 +310,10 @@ internal fun holdPendingPaymentKey(
     seenKeys: Set<String>,
     startedAt: Long,
     expectedSum: String? = null,
+    now: Long = System.currentTimeMillis(),
 ): String? {
     if (startedAt == 0L) return null
+    if (!holdPendingPaymentActive(startedAt, now)) return null
     matchPendingPayment(payments, seenKeys, startedAt, expectedSum)
         ?.let { paymentKey(it) }
         ?.let { return it }
