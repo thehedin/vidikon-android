@@ -30,7 +30,11 @@ class NotificationStateStore(
 
     init {
         if (profileId != null) {
-            migrateLegacyState()
+            // Тот же замок, что у wipe и записи seen: миграция в конструкторе
+            // иначе пересекалась с очисткой и параллельным store другого абонента.
+            synchronized(ru.vidikon.lk.notificationStateLock) {
+                migrateLegacyState()
+            }
         }
     }
 

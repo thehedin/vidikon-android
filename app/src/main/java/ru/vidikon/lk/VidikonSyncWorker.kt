@@ -274,13 +274,21 @@ class VidikonSyncWorker(
                     // Заведомо неверные данные частый повтор не исправит:
                     // откладываем следующую попытку на общий интервал.
                     if (isDefinitiveLoginFailure(result.message)) {
-                        publish { postponeChecks(state, runPayments, runBalance) }
+                        publish {
+                            if (profileExists(profileId, profileStore)) {
+                                postponeChecks(state, runPayments, runBalance)
+                            }
+                        }
                     }
                 }
 
                 is LoginResult.PasswordChangeRequired -> {
                     // Пока пароль не сменили, повтор входа бессмыслен.
-                    publish { postponeChecks(state, runPayments, runBalance) }
+                    publish {
+                        if (profileExists(profileId, profileStore)) {
+                            postponeChecks(state, runPayments, runBalance)
+                        }
+                    }
                 }
             }
         } catch (exception: CancellationException) {
@@ -417,18 +425,20 @@ class VidikonSyncWorker(
             calendar.get(Calendar.YEAR),
             calendar.get(Calendar.MONTH) + 1,
         )
+        var unparsedRent = false
         val rents = dashboard.accounts.mapNotNull { account ->
             val raw = account.rent
             if (raw.isNullOrBlank()) return@mapNotNull null // услуга без абонплаты
             val rent = parseMoney(raw)
             if (rent == null || rent <= 0) {
-                // Абонплата не разобралась: сумму проверить нельзя, но и
-                // «всё списано» утверждать нельзя. Проверим в следующий раз,
-                // не ставя паузу до следующего месяца.
-                return
+                // Абонплата не разобралась: эту услугу пропускаем и проверяем
+                // остальные, паузу до следующего месяца не ставим.
+                unparsedRent = true
+                return@mapNotNull null
             }
             account to rent
         }
+        if (unparsedRent && rents.isEmpty()) return
 
         // Держим метки только текущего месяца.
         state.notifiedInsufficient = state.notifiedInsufficient
@@ -447,10 +457,10 @@ class VidikonSyncWorker(
         }
 
         val totalRent = rents.sumOf { it.second }
-        val charged = rents.all { (_, rent) -> wasChargedThisMonth(payments, rent, calendar) }
+        val charged = rentsWereCharged(payments, rents.map { it.second }, calendar)
         // Баланса хватает на все услуги или абонплата уже списана — до
         // следующего 20-го числа проверять нечего.
-        if (balanceValue + 0.005 >= totalRent || charged) {
+        if (!unparsedRent && (balanceValue + 0.005 >= totalRent || charged)) {
             state.balanceNotifiedCycle = monthKey
             return
         }
@@ -584,27 +594,33 @@ class VidikonSyncWorker(
         payments: List<Payment>,
         rent: Double,
         calendar: Calendar,
+        used: MutableSet<Int> = mutableSetOf(),
     ): Boolean {
         val month = calendar.get(Calendar.MONTH) + 1
         val year = calendar.get(Calendar.YEAR)
-        return payments.any { payment ->
-            val date = parseCabinetDate(payment.date) ?: return@any false
+        payments.forEachIndexed { index, payment ->
+            if (index in used) return@forEachIndexed
+            val date = parseCabinetDate(payment.date) ?: return@forEachIndexed
             if (date.first != 1 || date.second != month || normalizeYear(date.third) != year) {
-                return@any false
+                return@forEachIndexed
             }
             // Пополнение 1-го числа не должно считаться списанием и глушить
             // предупреждение о балансе на весь месяц.
             val status = payment.status.orEmpty().lowercase()
             if (listOf("зачисл", "поступ", "пополн", "возврат").any { status.contains(it) }) {
-                return@any false
+                return@forEachIndexed
             }
             // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
             // чем молчать месяц.
-            val amount = parseMoney(payment.amount) ?: return@any false
+            val amount = parseMoney(payment.amount) ?: return@forEachIndexed
             // Близкая к абонплате сумма, а не «любая не меньше»: иначе один
             // платёж 900 закрывал бы две услуги по 500.
-            kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)
+            if (kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)) {
+                used += index
+                return true
+            }
         }
+        return false
     }
 
     private fun pluralNewPayments(count: Int): String {
@@ -704,6 +720,35 @@ internal val notificationStateLock = Any()
  * порядок: ВК ставит закреплённый пост первым, даже если он старый.
  * id записей одной стены растёт со временем.
  */
+/** Каждое списание 1-го числа закрывает только одну услугу с той же суммой. */
+internal fun rentsWereCharged(
+    payments: List<Payment>,
+    rents: List<Double>,
+    calendar: Calendar,
+): Boolean {
+    val used = mutableSetOf<Int>()
+    val month = calendar.get(Calendar.MONTH) + 1
+    val year = calendar.get(Calendar.YEAR)
+    return rents.all { rent ->
+        val index = payments.indices.firstOrNull { i ->
+            if (i in used) return@firstOrNull false
+            val payment = payments[i]
+            val date = parseCabinetDate(payment.date) ?: return@firstOrNull false
+            if (date.first != 1 || date.second != month || normalizeYear(date.third) != year) {
+                return@firstOrNull false
+            }
+            val status = payment.status.orEmpty().lowercase()
+            if (listOf("зачисл", "поступ", "пополн", "возврат").any { status.contains(it) }) {
+                return@firstOrNull false
+            }
+            val amount = parseMoney(payment.amount) ?: return@firstOrNull false
+            kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)
+        } ?: return@all false
+        used += index
+        true
+    }
+}
+
 internal fun freshVkPosts(posts: List<VkPost>, lastId: Int): List<VkPost> =
     posts.filter { post -> (post.id ?: 0) > lastId }
         .sortedByDescending { it.id ?: 0 }
@@ -816,4 +861,4 @@ internal fun paymentDayNumber(payment: Payment?): Int {
     return year * 10_000 + month * 100 + day
 }
 
-private fun normalizeYear(year: Int): Int = if (year < 100) 2000 + year else year
+internal fun normalizeYear(year: Int): Int = if (year < 100) 2000 + year else year
