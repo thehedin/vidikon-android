@@ -71,11 +71,13 @@ fun AppLockScreen(
     settings: SecuritySettings,
     onUnlocked: () -> Unit,
     onWipe: () -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     // Повреждённое хранилище нельзя открывать как «PIN не задан»: показываем
-    // только сброс данных, который заодно снимет защиту.
+    // только сброс данных, который заодно снимет защиту. Повтор нужен, если
+    // EncryptedSharedPreferences не открылось один раз и уже снова доступно.
     if (settings.corrupted) {
-        SecurityStorageCorruptedScreen(onWipe = onWipe)
+        SecurityStorageCorruptedScreen(onWipe = onWipe, onRetry = onRetry)
         return
     }
 
@@ -288,7 +290,10 @@ fun AppLockScreen(
  * Не показываем содержимое приложения и не предлагаем ввод PIN — только сброс.
  */
 @Composable
-private fun SecurityStorageCorruptedScreen(onWipe: () -> Unit) {
+private fun SecurityStorageCorruptedScreen(
+    onWipe: () -> Unit,
+    onRetry: () -> Unit,
+) {
     var showConfirm by remember { mutableStateOf(false) }
 
     BackHandler(enabled = true) { }
@@ -339,6 +344,9 @@ private fun SecurityStorageCorruptedScreen(onWipe: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
+            Button(onClick = onRetry) {
+                Text("Повторить")
+            }
             Button(onClick = { showConfirm = true }) {
                 Text("Сбросить данные")
             }
@@ -561,6 +569,7 @@ fun SecurityContent(
                 if (settings.enabled) {
                     TextButton(
                         onClick = { dialog = SecurityDialog.AUTH_CHANGE_PIN },
+                        enabled = !securityBusy,
                         contentPadding = PaddingValues(0.dp),
                     ) {
                         Text("Изменить PIN-код")
@@ -574,6 +583,7 @@ fun SecurityContent(
         if (settings.enabled) {
             TextButton(
                 onClick = { dialog = SecurityDialog.WIPE },
+                enabled = !securityBusy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Забыли PIN-код?")
@@ -783,11 +793,18 @@ private fun PinAuthDialog(
                     busy = true
                     scope.launch {
                         val ok = withContext(Dispatchers.Default) { store.verify(pin) }
+                        val waitMs = withContext(Dispatchers.Default) { store.lockoutRemainingMs() }
                         busy = false
                         if (ok) {
                             onSuccess()
                         } else {
-                            error = "Неверный PIN-код"
+                            // Как на экране замка: после серии ошибок честно
+                            // показываем паузу, иначе верный PIN выглядит неверным.
+                            error = if (waitMs > 0) {
+                                "Слишком много попыток. Повторите через ${(waitMs + 999) / 1000} с"
+                            } else {
+                                "Неверный PIN-код"
+                            }
                         }
                     }
                 },
