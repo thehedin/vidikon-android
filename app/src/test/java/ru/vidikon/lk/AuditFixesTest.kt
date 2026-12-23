@@ -63,4 +63,14 @@ class AuditFixesTest {
         assertFalse(tariffDateAllowed("2026-12-31", min))
         assertFalse(tariffDateAllowed("not-a-date", min))
     }
+
+    @Test
+    fun tariffMinimumUsesMoscowNextMonth() {
+        val moscow = Calendar.getInstance(TimeZone.getTimeZone("Europe/Moscow")).apply {
+            set(2026, Calendar.DECEMBER, 31, 23, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val min = firstOfNextMonthUtcMillis(moscow)
+        assertEquals(ymdToUtcMillis("2027-01-01"), min)
+    }
 }
