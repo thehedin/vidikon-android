@@ -51,18 +51,17 @@ class CaptchaTokenProvider(context: Context) {
         suspend fun release() {
             mutex.withLock {
                 withContext(Dispatchers.Main) {
+                    val pageUrl = webView?.url
                     webView?.destroy()
                     webView = null
                     pageReady = false
                     // Данные сайта и капчи не должны пережить полный выход.
                     val manager = CookieManager.getInstance()
-                    val pageUrl = webView?.url
-                    val cookies = pageUrl?.let { manager.getCookie(it) }.orEmpty()
-                    cookies.split(';').forEach { part ->
-                        val name = part.substringBefore('=').trim()
-                        if (name.isNotEmpty() && pageUrl != null) {
-                            manager.setCookie(pageUrl, "$name=; Max-Age=0")
-                        }
+                    ru.vidikon.lk.scopedWebViewCookieExpiry(
+                        pageUrl,
+                        pageUrl?.let { manager.getCookie(it) },
+                    ).forEach { (url, expired) ->
+                        manager.setCookie(url, expired)
                     }
                     manager.flush()
                     WebStorage.getInstance().deleteAllData()

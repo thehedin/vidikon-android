@@ -804,7 +804,9 @@ fun VidikonApp(
                     result = result,
                     onClose = {
                         vm.dismissPaymentResult()
-                        onPaymentClosedToBalance()
+                        if (paymentResultCloseSwitchesToBalance()) {
+                            onPaymentClosedToBalance()
+                        }
                     },
                 )
             }
@@ -2191,7 +2193,18 @@ fun HomeScreen(
                     .weight(1f)
                     .padding(horizontal = 16.dp)
                     .padding(top = 12.dp, bottom = 16.dp)
-                    .then(if (subScreen != null) Modifier.navigationBarsPadding() else Modifier),
+                    .then(
+                        if (needsNavigationBarsPadding(
+                                cabinetSubScreen = subScreen != null,
+                                paymentGateway = false,
+                                paymentResult = false,
+                            )
+                        ) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier
+                        },
+                    ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (subScreen == null) {
@@ -2617,21 +2630,18 @@ fun HomeScreen(
         }
     }
 
-    if (appLocked) {
+    if (!overlayDialogsAllowed(appLocked)) {
         confirmLogout = false
         pendingRemoval = null
         profilePanelOpen = false
     }
 
-    if (confirmLogout && !appLocked) {
+    if (confirmLogout && overlayDialogsAllowed(appLocked)) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text("Выйти из всех профилей?") },
             text = {
-                Text(
-                    "Будут удалены все сохранённые абоненты, пароли, " +
-                        "настройки уведомлений и вход по PIN-коду.",
-                )
+                Text(LOGOUT_CONFIRM_BODY)
             },
             confirmButton = {
                 TextButton(
@@ -2652,7 +2662,7 @@ fun HomeScreen(
         )
     }
 
-    pendingRemoval?.takeIf { !appLocked }?.let { profile ->
+    pendingRemoval?.takeIf { overlayDialogsAllowed(appLocked) }?.let { profile ->
         AlertDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text("Удалить абонента?") },
@@ -4331,7 +4341,13 @@ fun NotificationSettingsContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .then(
+                if (notificationSettingsScrollEnabled()) {
+                    Modifier.verticalScroll(rememberScrollState())
+                } else {
+                    Modifier
+                },
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -4670,7 +4686,7 @@ private fun SiteWebView(
                         request: WebResourceRequest?,
                         error: android.webkit.WebResourceError?,
                     ) {
-                        if (request?.isForMainFrame == true) {
+                        if (shouldHandleWebViewMainFrameError(request?.isForMainFrame == true)) {
                             onCanGoBackChanged(view?.canGoBack() == true)
                         }
                     }
@@ -4834,7 +4850,7 @@ private fun PaymentGatewayScreen(
                             request: WebResourceRequest?,
                             error: android.webkit.WebResourceError?,
                         ) {
-                            if (request?.isForMainFrame == true) {
+                            if (shouldHandleWebViewMainFrameError(request?.isForMainFrame == true)) {
                                 progress = 0
                             }
                         }
@@ -4854,7 +4870,18 @@ private fun PaymentGatewayScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colorResource(R.color.start_background))
-                .navigationBarsPadding()
+                .then(
+                    if (needsNavigationBarsPadding(
+                            cabinetSubScreen = false,
+                            paymentGateway = true,
+                            paymentResult = false,
+                        )
+                    ) {
+                        Modifier.navigationBarsPadding()
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(16.dp),
         ) {
             TextButton(
@@ -4896,12 +4923,8 @@ private fun PaymentGatewayScreen(
 /** Стирает cookie только указанного адреса, не трогая остальные WebView. */
 private fun expireWebViewCookies(pageUrl: String?) {
     val manager = CookieManager.getInstance()
-    val cookies = pageUrl?.let { manager.getCookie(it) }.orEmpty()
-    cookies.split(';').forEach { part ->
-        val name = part.substringBefore('=').trim()
-        if (name.isNotEmpty() && pageUrl != null) {
-            manager.setCookie(pageUrl, "$name=; Max-Age=0")
-        }
+    scopedWebViewCookieExpiry(pageUrl, pageUrl?.let { manager.getCookie(it) }).forEach { (url, expired) ->
+        manager.setCookie(url, expired)
     }
     manager.flush()
 }
@@ -4927,7 +4950,18 @@ private fun PaymentResultScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .then(
+                    if (needsNavigationBarsPadding(
+                            cabinetSubScreen = false,
+                            paymentGateway = false,
+                            paymentResult = true,
+                        )
+                    ) {
+                        Modifier.navigationBarsPadding()
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(24.dp),
         ) {
             Spacer(Modifier.height(56.dp))
