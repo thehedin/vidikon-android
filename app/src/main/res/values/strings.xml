@@ -21,6 +21,17 @@
     <string name="forgot_password">Забыли пароль?</string>
     <string name="forgot_password_phone">+7 (4912) 709-709</string>
     <string name="saved_profiles_title">Сохранённые абоненты</string>
+    <string name="profiles_damaged_banner">Часть сохранённых абонентов повреждена</string>
+    <string name="profiles_damaged_title">Сохранённые абоненты повреждены</string>
+    <string name="profiles_damaged_text">Часть сохранённых абонентов повреждена. Пока вы не примете решение, приложение не будет перезаписывать эти данные. Копия остаётся в зашифрованном хранилище и содержит пароли — её нельзя выгрузить открытым файлом.</string>
+    <string name="profiles_damaged_survivors">Сейчас можно показать абонентов: %1$d.</string>
+    <string name="profiles_damaged_none">Ни одного абонента прочитать не удалось.</string>
+    <string name="profiles_damaged_save_copy">Сохранить копию</string>
+    <string name="profiles_damaged_copy_saved">Копия уже сохранена в зашифрованном хранилище.</string>
+    <string name="profiles_damaged_continue">Продолжить без повреждённых</string>
+    <string name="profiles_damaged_reset">Сбросить</string>
+    <string name="profiles_damaged_restore">Восстановить копию</string>
+    <string name="profiles_damaged_reset_confirm">Сбросить список абонентов? Сырая копия будет сохранена в зашифрованном хранилище, после этого можно восстановить её.</string>
 
     <string name="change_password_title">Смена пароля</string>
     <string name="new_password_hint">Новый пароль</string>

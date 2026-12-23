@@ -788,9 +788,93 @@ fun VidikonApp(
                     onWipe = wipeAllData,
                 )
             }
+
+            // Диалог поверх стартового флоу: повреждённый список нельзя
+            // показывать как обычный пустой экран первого запуска.
+            if (securityLoaded &&
+                !appLocked &&
+                state.profilesLoaded &&
+                state.profilesDamaged &&
+                !state.wipePending
+            ) {
+                ProfileDamageDialog(vm = vm)
+            }
             }
         }
     }
+}
+
+@Composable
+private fun ProfileDamageDialog(vm: VidikonViewModel) {
+    val state = vm.uiState
+    var confirmReset by remember { mutableStateOf(false) }
+    val survivors = state.savedProfiles.size
+    AlertDialog(
+        onDismissRequest = { },
+        title = { Text(stringResource(R.string.profiles_damaged_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.profiles_damaged_banner))
+                Text(stringResource(R.string.profiles_damaged_text))
+                Text(
+                    if (survivors > 0) {
+                        stringResource(R.string.profiles_damaged_survivors, survivors)
+                    } else {
+                        stringResource(R.string.profiles_damaged_none)
+                    },
+                )
+                if (state.profilesCopySaved) {
+                    Text(stringResource(R.string.profiles_damaged_copy_saved))
+                }
+                state.profileRecoveryMessage?.let { message ->
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (confirmReset) {
+                    Text(stringResource(R.string.profiles_damaged_reset_confirm))
+                }
+            }
+        },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(
+                    onClick = { vm.saveDamagedProfilesCopy() },
+                    enabled = !state.profileRecoveryBusy,
+                ) {
+                    Text(stringResource(R.string.profiles_damaged_save_copy))
+                }
+                TextButton(
+                    onClick = { vm.continueWithoutDamagedProfiles() },
+                    enabled = !state.profileRecoveryBusy,
+                ) {
+                    Text(stringResource(R.string.profiles_damaged_continue))
+                }
+                if (state.profilesCanRollback) {
+                    TextButton(
+                        onClick = { vm.restoreDamagedProfiles() },
+                        enabled = !state.profileRecoveryBusy,
+                    ) {
+                        Text(stringResource(R.string.profiles_damaged_restore))
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        if (confirmReset) {
+                            confirmReset = false
+                            vm.resetDamagedProfiles()
+                        } else {
+                            confirmReset = true
+                        }
+                    },
+                    enabled = !state.profileRecoveryBusy,
+                ) {
+                    Text(stringResource(R.string.profiles_damaged_reset))
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -970,6 +1054,20 @@ fun LoginScreen(
                 ) {
                     Text(
                         text = message,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            if (vm.uiState.profilesDamaged) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.profiles_damaged_banner),
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(12.dp),
                     )
