@@ -57,6 +57,7 @@ class CabinetSessionGuardsTest {
 
         client.bindRequestEpochForTest(started)
         client.cookieJarForTest().saveFromResponse(url, listOf(cookie))
+        assertTrue(client.cookieJarForTest().loadForRequest(url).isEmpty())
         client.unbindRequestEpochForTest()
         client.rememberDashboardForTest(
             started,

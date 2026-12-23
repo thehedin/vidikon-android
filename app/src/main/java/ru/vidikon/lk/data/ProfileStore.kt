@@ -43,8 +43,17 @@ class ProfileStore(context: Context) {
         }.getOrNull()
     }
 
+    private var seenGeneration = 0
+
     private val prefs: SharedPreferences?
-        get() = prefsCache.get()
+        get() {
+            if (seenGeneration != storeGeneration) {
+                prefsCache.invalidate()
+                lastKnown = null
+                seenGeneration = storeGeneration
+            }
+            return prefsCache.get()
+        }
 
     /**
      * Последнее успешно прочитанное/записанное состояние. Возвращается, если
@@ -206,8 +215,11 @@ class ProfileStore(context: Context) {
         // Удаляем файл целиком вместе с его ключами, как это делает
         // SecurityStore.clear() — данные абонентов важнее сохранения отказа.
         if (deletePreferenceFiles(appContext, FILE_NAME)) {
-            // До перезапуска процесса старый экземпляр хранилища не используем.
-            storageReset = true
+            // Старый экземпляр сбрасываем и сразу разрешаем открыть новый файл:
+            // иначе после выхода в том же процессе нельзя сохранить абонента.
+            prefsCache.invalidate()
+            storeGeneration++
+            seenGeneration = storeGeneration
             lastKnown = ProfileState()
             return true
         }
@@ -254,9 +266,6 @@ class ProfileStore(context: Context) {
     }
 
     private fun vaultOrNull(): ProfileVault? {
-        // Файлы удалены аварийной очисткой: старый экземпляр хранилища отдал бы
-        // уже удалённые профили, а запись воссоздала бы файл.
-        if (storageReset) return null
         val store = prefs ?: return null
         return ProfileVault(PrefsBlobStore(store))
     }
@@ -296,9 +305,9 @@ class ProfileStore(context: Context) {
          */
         val accessLock = Any()
 
-        /** Файлы удалены аварийной очисткой: хранилище экземпляра больше не читаем. */
+        /** Поколение файлов: после удаления старый экземпляр хранилища не используем. */
         @Volatile
-        var storageReset = false
+        var storeGeneration = 0
 
         const val FILE_NAME = "vidikon_profiles"
 

@@ -47,13 +47,20 @@ class SecurityStore(context: Context) {
         }.getOrNull()
     }
 
+    private var seenGeneration = 0
+
     private val prefs: SharedPreferences?
-        get() = prefsCache.get()
+        get() {
+            if (seenGeneration != storeGeneration) {
+                prefsCache.invalidate()
+                seenGeneration = storeGeneration
+            }
+            return prefsCache.get()
+        }
 
     fun settings(): SecuritySettings = synchronized(accessLock) {
         // Файлы защиты удалены при сбросе, но созданный экземпляр хранилища
         // ещё в памяти — до перезапуска считаем защиту снятой.
-        if (storageReset) return SecuritySettings()
         val store = prefs ?: return SecuritySettings(corrupted = true)
         // Повреждение хранилища нельзя превращать в «PIN не задан» — иначе
         // защита бесшумно отключится при читаемых профилях. Это fail-closed.
@@ -63,20 +70,14 @@ class SecurityStore(context: Context) {
             val hash = store.getString(KEY_HASH, null)
             val hasPin = salt != null && hash != null
             val biometricEnabled = store.getBoolean(KEY_BIOMETRIC, false)
-            when {
-                !enabledFlag -> SecuritySettings(
-                    enabled = false,
-                    hasPin = hasPin,
-                    biometricEnabled = biometricEnabled && hasPin,
-                )
-                hasPin -> SecuritySettings(
-                    enabled = true,
-                    hasPin = true,
-                    biometricEnabled = biometricEnabled,
-                )
-                // PIN «включён», но соли/хеша нет — состояние повреждено.
-                else -> SecuritySettings(corrupted = true)
-            }
+            val pinWasEnabled = store.getBoolean(KEY_PIN_WAS_ENABLED, false) ||
+                (enabledFlag && hasPin)
+            ru.vidikon.lk.resolveSecuritySettings(
+                enabledFlag = enabledFlag,
+                hasPin = hasPin,
+                biometricEnabled = biometricEnabled,
+                pinWasEnabled = pinWasEnabled,
+            )
         } catch (exception: Exception) {
             SecuritySettings(corrupted = true)
         } catch (error: LinkageError) {
@@ -89,7 +90,7 @@ class SecurityStore(context: Context) {
     /** Включает вход по PIN. Возвращает true, если запись сохранилась. */
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен, чтобы не оставить защиту без PIN.
     fun enable(pin: String): Boolean = synchronized(accessLock) {
-        if (storageReset || !isValidPin(pin)) return false
+        if (!isValidPin(pin)) return false
         val store = prefs ?: return false
         val algorithm = availableKdf() ?: return false
         resetPinFailuresLocked(store)
@@ -98,6 +99,7 @@ class SecurityStore(context: Context) {
         return runCatching {
             store.edit()
                 .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_PIN_WAS_ENABLED, true)
                 .putString(KEY_KDF, algorithm)
                 .putString(KEY_SALT, encode(salt))
                 .putString(KEY_HASH, encode(hash))
@@ -108,7 +110,7 @@ class SecurityStore(context: Context) {
     /** Меняет PIN, оставляя вход по PIN включённым. */
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun setPin(pin: String): Boolean = synchronized(accessLock) {
-        if (storageReset || !isValidPin(pin)) return false
+        if (!isValidPin(pin)) return false
         val store = prefs ?: return false
         val algorithm = availableKdf() ?: return false
         resetPinFailuresLocked(store)
@@ -117,6 +119,7 @@ class SecurityStore(context: Context) {
         return runCatching {
             store.edit()
                 .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_PIN_WAS_ENABLED, true)
                 .putString(KEY_KDF, algorithm)
                 .putString(KEY_SALT, encode(salt))
                 .putString(KEY_HASH, encode(hash))
@@ -132,12 +135,12 @@ class SecurityStore(context: Context) {
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun disable(): Boolean = synchronized(accessLock) {
         // Файлы защиты уже сброшены: выключать нечего.
-        if (storageReset) return true
         val store = prefs ?: return false
         resetPinFailuresLocked(store)
         runCatching {
             store.edit()
                 .putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_PIN_WAS_ENABLED, false)
                 .putBoolean(KEY_BIOMETRIC, false)
                 .remove(KEY_SALT)
                 .remove(KEY_HASH)
@@ -151,14 +154,12 @@ class SecurityStore(context: Context) {
      * даже не запускает PBKDF2.
      */
     fun lockoutRemainingMs(): Long = synchronized(accessLock) {
-        if (storageReset) return 0L
         val store = prefs ?: return 0L
         (store.getLong(KEY_BLOCKED_UNTIL, 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
     }
 
     /** Проверяет PIN. false — неверный код или пауза, true — вход разрешён. */
     fun verify(pin: String): Boolean = synchronized(accessLock) {
-        if (storageReset) return false
         // Пустой/неформатный PIN не может быть верным, но и расходовать
         // лимит попыток на пустое поле нельзя.
         if (!isValidPin(pin)) return false
@@ -210,7 +211,6 @@ class SecurityStore(context: Context) {
 
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun setBiometricEnabled(enabled: Boolean): Boolean = synchronized(accessLock) {
-        if (storageReset) return false
         val store = prefs ?: return false
         // commit(): экран должен показать реальное состояние после перечитывания,
         // а не подтверждать запись, которая могла не сохраниться.
@@ -226,7 +226,6 @@ class SecurityStore(context: Context) {
      */
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun clear(): Boolean = synchronized(accessLock) {
-        if (storageReset) return true
         val store = prefs
         if (store != null) {
             val cleared = runCatching { store.edit().clear().commit() }.getOrDefault(false)
@@ -238,7 +237,9 @@ class SecurityStore(context: Context) {
         // Хранилище повреждено: обычная очистка не работает. Удаляем файл
         // вместе с его keyset — при следующем запуске он создастся пустым.
         if (deletePreferenceFiles(appContext, FILE_NAME)) {
-            storageReset = true
+            prefsCache.invalidate()
+            storeGeneration++
+            seenGeneration = storeGeneration
             cachedSettings = SecuritySettings()
             return true
         }
@@ -259,12 +260,9 @@ class SecurityStore(context: Context) {
         @Volatile
         private var cachedSettings: SecuritySettings? = null
 
-        /**
-         * Файлы защиты удалены аварийным сбросом. До перезапуска процесса
-         * нельзя пользоваться старым экземпляром EncryptedSharedPreferences.
-         */
+        /** Поколение файлов: после удаления старый экземпляр хранилища не используем. */
         @Volatile
-        private var storageReset: Boolean = false
+        private var storeGeneration: Int = 0
 
         fun lastKnownSettings(): SecuritySettings? = cachedSettings
 
@@ -276,6 +274,7 @@ class SecurityStore(context: Context) {
         private const val KEY_FAILED_ATTEMPTS = "pin_failed_attempts"
         private const val KEY_BLOCKED_UNTIL = "pin_blocked_until"
         private const val KEY_BIOMETRIC = "biometric"
+        private const val KEY_PIN_WAS_ENABLED = "pin_was_enabled"
 
         private const val ITERATIONS = 120_000
         private const val KEY_LENGTH_BITS = 256
