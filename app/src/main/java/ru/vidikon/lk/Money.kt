@@ -49,12 +49,48 @@ internal fun parseMoney(raw: String?): Double? {
 }
 
 /**
+ * Сумма из поля ввода: буквы и научная запись отвергаются, одиночная точка
+ * — десятичный разделитель («1.005» → 1.005, а не 1005). Разбор кабинета
+ * по-прежнему читает «1.234» как тысячи.
+ */
+internal fun parseUserMoney(raw: String?): Double? {
+    if (raw.isNullOrBlank()) return null
+    val trimmed = raw.trim()
+        .replace('\u00a0', ' ')
+        .replace('−', '-')
+    val withoutCurrency = trimmed
+        .replace(Regex("""(?i)руб(?:лей|ля|ль)?\.?"""), "")
+        .replace(Regex("""(?i)р\.?"""), "")
+        .replace("₽", "")
+        .trim()
+    if (withoutCurrency.any { it.isLetter() }) return null
+    if (withoutCurrency.contains('e', ignoreCase = true)) return null
+    var compact = withoutCurrency.replace(Regex("""\s+"""), "")
+    if (compact.isEmpty() || compact == "-" || compact == "." || compact == ",") return null
+    if (compact.startsWith('.') || compact.startsWith(',')) compact = "0$compact"
+    if (compact.startsWith("-.") || compact.startsWith("-,")) compact = "-0" + compact.substring(1)
+    val normalized = when {
+        compact.contains(',') && compact.contains('.') -> {
+            if (compact.lastIndexOf(',') > compact.lastIndexOf('.')) {
+                compact.replace(".", "").replace(',', '.')
+            } else {
+                compact.replace(",", "")
+            }
+        }
+        compact.contains(',') -> compact.replace(',', '.')
+        else -> compact
+    }
+    if (!normalized.matches(Regex("""-?\d+(\.\d+)?"""))) return null
+    return normalized.toDoubleOrNull()
+}
+
+/**
  * Сумма для POST в кабинет: без пробелов и валюты, с точкой как разделителем
  * копеек. Поле суммы на сайте принимает только цифры и точку
  * (MaskRe.NUMERIC = /^[0-9\.]$/), поэтому «1 234,56» отправить нельзя.
  */
 internal fun cabinetAmount(raw: String?): String? {
-    val value = parseMoney(raw) ?: return null
+    val value = parseUserMoney(raw) ?: return null
     // Отрицательная или нулевая сумма — заведомо неверный платёж.
     if (value <= 0.0 || !value.isFinite()) return null
     // BigDecimal, а не Math.round(value * 100): в double 1.005 * 100 =
