@@ -1,0 +1,48 @@
+package ru.vidikon.lk
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.vidikon.lk.data.Payment
+import java.util.Calendar
+import java.util.TimeZone
+
+class PendingPaymentHoldTest {
+    private val startedAt: Long = Calendar.getInstance(
+        TimeZone.getTimeZone("Europe/Moscow"),
+    ).apply {
+        set(2026, Calendar.DECEMBER, 15, 10, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    private fun payment(id: String) = Payment(
+        date = "15 декабря 2026",
+        amount = "100,00",
+        status = "Принят",
+        paymentId = id,
+    )
+
+    @Test
+    fun `periodic merge does not mark the pending payment seen`() {
+        val payments = listOf(payment("7"))
+        val hold = holdPendingPaymentKey(payments, seenKeys = emptySet(), startedAt = startedAt)
+        assertEquals("id:7", hold)
+        val merged = mergeSeenPaymentKeys(listOf("id:7", "id:1"), seen = setOf("id:1"), holdKey = hold)
+        assertFalse("id:7" in merged)
+        assertTrue("id:1" in merged)
+        // Заявка всё ещё может сопоставиться: ключ не попал в seen.
+        assertEquals(
+            "7",
+            matchPendingPayment(payments, seenKeys = merged, startedAt = startedAt)?.paymentId,
+        )
+    }
+
+    @Test
+    fun `without a pending request keys are marked seen as before`() {
+        assertNull(holdPendingPaymentKey(listOf(payment("7")), emptySet(), startedAt = 0L))
+        val merged = mergeSeenPaymentKeys(listOf("id:7"), seen = emptySet(), holdKey = null)
+        assertTrue("id:7" in merged)
+    }
+}
