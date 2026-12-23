@@ -34,6 +34,7 @@ import ru.vidikon.lk.data.PaymentFormInfo
 import ru.vidikon.lk.data.PaymentsResponse
 import ru.vidikon.lk.data.Profile
 import ru.vidikon.lk.data.ProfileInfo
+import ru.vidikon.lk.data.ProfileInspection
 import ru.vidikon.lk.data.ProfileRules
 import ru.vidikon.lk.data.ProfileState
 import ru.vidikon.lk.data.ProfileStore
@@ -223,6 +224,14 @@ data class UiState(
     val profileMessage: String? = null,
     /** Список профилей прочитан из хранилища хотя бы раз (cold start завершён). */
     val profilesLoaded: Boolean = false,
+    /** Часть или вся запись абонентов повреждена: запись блокирована до решения пользователя. */
+    val profilesDamaged: Boolean = false,
+    /** Есть backup или rescue, к которым можно откатиться. */
+    val profilesCanRollback: Boolean = false,
+    /** Сырая повреждённая запись уже лежит в зашифрованном rescue. */
+    val profilesCopySaved: Boolean = false,
+    val profileRecoveryBusy: Boolean = false,
+    val profileRecoveryMessage: String? = null,
     /** Идёт автоматический вход по сохранённому профилю при старте:
      *  стартовый флоу не показываем — только брендовый сплэш. */
     val autoLoggingIn: Boolean = false,
@@ -344,18 +353,24 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             uiState = uiState.copy(
-                savedProfiles = saved.profiles,
-                activeProfileId = saved.activeId,
+                savedProfiles = saved.state.profiles,
+                activeProfileId = saved.state.activeId,
                 profilesLoaded = true,
+                profilesDamaged = saved.damaged,
+                profilesCanRollback = saved.canRollback,
+                profilesCopySaved = saved.copySaved,
                 wipeRecovered = startup.wipeRecovered,
             )
             // Расписание фоновых проверок — только при наличии абонентов:
             // после полного выхода часовые проверки и новости ВК продолжаться
             // не должны. Политика KEEP не сбрасывает таймер при каждом старте.
-            if (saved.profiles.isNotEmpty()) {
+            if (saved.state.profiles.isNotEmpty()) {
                 VidikonSyncWorker.schedule(getApplication())
             }
-            val active = saved.active
+            // Пока запись повреждена, автовход сохранил бы профиль поверх
+            // битых данных или показал бы пустой список как обычный старт.
+            if (saved.damaged) return@launch
+            val active = saved.state.active
             // Пользователь мог начать ручной вход, пока читались профили:
             // тогда автовход не должен подменять его попытку.
             if (active != null &&
@@ -413,7 +428,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Результат холодного старта: прочитанные профили либо неснятый маркер wipe. */
-    private data class StartupState(val profiles: ProfileState?, val wipeRecovered: Boolean = false)
+    private data class StartupState(
+        val profiles: ProfileInspection?,
+        val wipeRecovered: Boolean = false,
+    )
 
     /**
      * Читает сохранённые абоненты. Только фоновый поток: инициализация
@@ -445,9 +463,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         StartupState(loadProfiles())
     }
 
-    private fun loadProfiles(): ProfileState {
+    private fun loadProfiles(): ProfileInspection {
         migrateLegacyProfile()
-        return profileStore.state()
+        return profileStore.inspection()
     }
 
     /**
@@ -498,6 +516,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     "Данные ещё удаляются. Дождитесь окончания удаления " +
                         "или перезапустите приложение."
                     ),
+            )
+            return
+        }
+        if (uiState.profilesDamaged) {
+            uiState = uiState.copy(
+                message = if (silent) null else DAMAGED_PROFILES_WRITE_BLOCKED,
             )
             return
         }
@@ -1856,8 +1880,134 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     // ---- Профили ---------------------------------------------------------
 
+    /** Копия сырой повреждённой записи остаётся в EncryptedSharedPreferences. */
+    fun saveDamagedProfilesCopy() {
+        runProfileRecovery(
+            io = {
+                if (!profileStore.saveDamagedCopy()) {
+                    RecoveryOutcome(
+                        inspection = profileStore.inspection(),
+                        message = "Не удалось сохранить копию. Повреждённые данные не изменены.",
+                    )
+                } else {
+                    RecoveryOutcome(
+                        inspection = profileStore.inspection(),
+                        message = "Копия сохранена в зашифрованном хранилище приложения.",
+                    )
+                }
+            },
+        )
+    }
+
+    /** Оставить уцелевших абонентов и снова разрешить запись. */
+    fun continueWithoutDamagedProfiles() {
+        runProfileRecovery(
+            io = {
+                val inspection = profileStore.continueWithoutDamaged()
+                if (inspection == null) {
+                    RecoveryOutcome(
+                        inspection = profileStore.inspection(),
+                        message = "Не удалось продолжить: повреждённые данные не изменены.",
+                    )
+                } else {
+                    RecoveryOutcome(inspection = inspection, autoLogin = true)
+                }
+            },
+        )
+    }
+
+    /** Сбросить повреждённый список. Сырая копия предварительно сохраняется. */
+    fun resetDamagedProfiles() {
+        runProfileRecovery(
+            io = {
+                val inspection = profileStore.resetDamaged()
+                if (inspection == null) {
+                    RecoveryOutcome(
+                        inspection = profileStore.inspection(),
+                        message = "Не удалось сбросить список. Повреждённые данные не изменены.",
+                    )
+                } else {
+                    RecoveryOutcome(inspection = inspection)
+                }
+            },
+        )
+    }
+
+    /** Откат к предыдущей записи или к сохранённой копии. */
+    fun restoreDamagedProfiles() {
+        runProfileRecovery(
+            io = {
+                val inspection = profileStore.rollbackDamaged()
+                if (inspection == null) {
+                    RecoveryOutcome(
+                        inspection = profileStore.inspection(),
+                        message = "Не удалось восстановить копию.",
+                    )
+                } else {
+                    RecoveryOutcome(
+                        inspection = inspection,
+                        autoLogin = !inspection.damaged,
+                    )
+                }
+            },
+        )
+    }
+
+    private data class RecoveryOutcome(
+        val inspection: ProfileInspection,
+        val message: String? = null,
+        val autoLogin: Boolean = false,
+    )
+
+    private fun runProfileRecovery(io: () -> RecoveryOutcome) {
+        if (uiState.profileRecoveryBusy || uiState.wipePending) return
+        uiState = uiState.copy(profileRecoveryBusy = true, profileRecoveryMessage = null)
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                writeIfNotWiping { io() }
+            }
+            if (outcome == null) {
+                uiState = uiState.copy(profileRecoveryBusy = false)
+                return@launch
+            }
+            applyInspection(outcome.inspection)
+            uiState = uiState.copy(
+                profileRecoveryBusy = false,
+                profileRecoveryMessage = outcome.message,
+            )
+            if (outcome.autoLogin) maybeAutoLoginAfterRecovery(outcome.inspection)
+        }
+    }
+
+    private fun applyInspection(inspection: ProfileInspection) {
+        uiState = uiState.copy(
+            savedProfiles = inspection.state.profiles,
+            activeProfileId = inspection.state.activeId,
+            profilesDamaged = inspection.damaged,
+            profilesCanRollback = inspection.canRollback,
+            profilesCopySaved = inspection.copySaved,
+            profilesLoaded = true,
+        )
+        if (inspection.state.profiles.isNotEmpty()) {
+            VidikonSyncWorker.schedule(getApplication())
+        }
+    }
+
+    private fun maybeAutoLoginAfterRecovery(inspection: ProfileInspection) {
+        val active = inspection.state.active ?: return
+        if (uiState.token != null || uiState.pendingToken != null) return
+        if (uiState.loading || uiState.profileBusy) return
+        login(active.login, active.password, auto = true)
+    }
+
     /** Переключение на сохранённый профиль. Ошибка оставляет текущую сессию. */
     fun switchProfile(id: String, silent: Boolean = false): Boolean {
+        if (uiState.profilesDamaged) {
+            if (!silent) {
+                uiState = uiState.copy(profileMessage = DAMAGED_PROFILES_WRITE_BLOCKED)
+            }
+            return false
+        }
         if (uiState.profileBusy) return false
         if (isSessionBusy()) {
             if (!silent) {
@@ -1895,6 +2045,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     /** Добавление профиля: вход временным клиентом, затем переключение на него. */
     fun addProfile(login: String, password: String) {
+        if (uiState.profilesDamaged) {
+            uiState = uiState.copy(profileMessage = DAMAGED_PROFILES_WRITE_BLOCKED)
+            return
+        }
         if (uiState.profileBusy) return
         if (isSessionBusy()) {
             uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
@@ -1953,6 +2107,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * а удаление последнего полностью выходит из приложения.
      */
     fun removeProfile(id: String) {
+        if (uiState.profilesDamaged) {
+            uiState = uiState.copy(profileMessage = DAMAGED_PROFILES_WRITE_BLOCKED)
+            return
+        }
         if (uiState.profileBusy) return
         if (isSessionBusy()) {
             uiState = uiState.copy(profileMessage = "Дождитесь завершения текущей операции")
@@ -2562,7 +2720,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun migrateLegacyProfile() {
         val legacy = credentialStore.load() ?: return
         writeIfNotWiping {
-            if (profileStore.state().profiles.isNotEmpty()) {
+            val inspection = profileStore.inspection()
+            // Повреждённую запись нельзя ни дополнять legacy-профилем, ни
+            // считать пустой: иначе миграция затрёт сырые данные.
+            if (!inspection.readable || inspection.damaged) return@writeIfNotWiping
+            if (inspection.state.profiles.isNotEmpty()) {
                 credentialStore.clear()
                 return@writeIfNotWiping
             }
@@ -2633,16 +2795,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // Сначала читаем хранилище и сбрасываем состояние: перезапуск scope
         // ниже отменяет ТЕКУЩУЮ корутину (она принадлежит sessionScope), и всё,
         // что идёт после него, выполнено не будет.
-        val saved = withContext(Dispatchers.IO) { profileStore.state() }
+        val saved = withContext(Dispatchers.IO) { profileStore.inspection() }
         // При тапе по уведомлению потеря сессии не должна показывать ошибку:
         // deep-link ещё жив, тихий автологин повторит вход из сохранённого профиля.
         val silent = uiState.notificationOpenPending
         if (silent) notificationLoginAttempted = false
         uiState = UiState(
             message = if (silent) null else message,
-            savedProfiles = saved.profiles,
-            activeProfileId = saved.activeId,
+            savedProfiles = saved.state.profiles,
+            activeProfileId = saved.state.activeId,
             profilesLoaded = true,
+            profilesDamaged = saved.damaged,
+            profilesCanRollback = saved.canRollback,
+            profilesCopySaved = saved.copySaved,
             notificationOpenPending = silent,
             // Выход мог начаться раньше: не открываем вход заново, пока
             // очистка не завершена.
@@ -2700,6 +2865,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             passwordChangeForm = null,
             savedProfiles = emptyList(),
             activeProfileId = null,
+            profilesDamaged = false,
+            profilesCanRollback = false,
+            profilesCopySaved = false,
             message = message,
             successMessage = successMessage,
         )
@@ -2796,6 +2964,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     private companion object {
         const val VK_REFRESH_MS = 15 * 60 * 1000L
+        const val DAMAGED_PROFILES_WRITE_BLOCKED =
+            "Часть сохранённых абонентов повреждена. Сначала сохраните копию или выберите действие в диалоге."
     }
 }
 
