@@ -5,6 +5,20 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
 /**
+ * Результат разбора сохранённого списка. [damaged] значит, что часть данных
+ * потеряна или запись нельзя считать целой: UI обязан показать это пользователю,
+ * а хранилище — не писать поверх, пока нет явного решения.
+ */
+data class ProfileDecode(
+    val state: ProfileState,
+    val damaged: Boolean,
+    /** JSON нельзя разобрать целиком: битый текст, чужой корень, неизвестная версия. */
+    val unreadable: Boolean = false,
+    /** 0 — поля version не было (совсем старый формат). */
+    val version: Int = 0,
+)
+
+/**
  * Сериализация списка профилей. Отдельный объект без Android-зависимостей,
  * чтобы формат можно было проверять обычными unit-тестами.
  *
@@ -12,7 +26,7 @@ import com.google.gson.JsonParser
  * читаться или аккуратно отбрасываться, но не ронять приложение.
  */
 object ProfileCodec {
-    private const val VERSION = 1
+    const val VERSION = 2
     private val gson = Gson()
 
     fun encode(state: ProfileState): String {
@@ -38,41 +52,93 @@ object ProfileCodec {
         return gson.toJson(wire)
     }
 
-    /** Битые или чужие данные превращаются в пустой список, а не в исключение. */
-    fun decode(raw: String?): ProfileState = decodeOrNull(raw) ?: ProfileState()
+    /**
+     * Уцелевшие профили без признака повреждения. Для хранилища и UI нужен
+     * [decodeDetailed]: иначе частичная потеря снова станет молчаливой.
+     */
+    fun decode(raw: String?): ProfileState = decodeDetailed(raw).state
 
     /**
-     * Как [decode], но отличает «данных ещё нет» от «данные есть, но
-     * повреждены»: во втором случае возвращает null. Хранилище должно
-     * отказаться от записи поверх нечитаемого состояния, иначе один сбой
-     * чтения затрёт реальные профили пустым списком.
+     * Как [decode], но отличает «данных ещё нет» от «данные повреждены»:
+     * при любом повреждении, включая частичное, возвращает null. Хранилище
+     * должно отказаться от записи поверх такого состояния.
      */
     fun decodeOrNull(raw: String?): ProfileState? {
-        if (raw.isNullOrBlank()) return ProfileState()
+        val decoded = decodeDetailed(raw)
+        return if (decoded.damaged) null else decoded.state
+    }
+
+    /**
+     * Разбор с сигналом о повреждении. Уцелевшие записи возвращаются даже
+     * если соседние битые: список не обнуляется, но [ProfileDecode.damaged]
+     * не даёт принять потерю за норму.
+     */
+    fun decodeDetailed(raw: String?): ProfileDecode {
+        if (raw.isNullOrBlank()) {
+            return ProfileDecode(ProfileState(), damaged = false, version = VERSION)
+        }
         val root = runCatching { JsonParser.parseString(raw) }.getOrNull() as? JsonObject
-            ?: return null
+            ?: return unreadable()
         // Запись из более новой версии приложения читать нельзя: неизвестные
         // поля потерялись бы при первой же перезаписи. Невалидная версия
         // тоже не доказывает совместимость; отсутствие поля — легаси-формат.
-        val versionElement = root.get("version")
-        if (versionElement != null && !versionElement.isJsonNull) {
-            val version = runCatching { versionElement.asInt }.getOrNull()
-            if (version == null || version <= 0 || version > VERSION) return null
-        }
-        // Разбираем массив поэлементно: один повреждённый профиль не должен
-        // обнулять весь список сохранённых абонентов.
+        val version = readVersion(root) ?: return unreadable()
+        if (version > VERSION) return unreadable(version)
         val array = runCatching { root.getAsJsonArray("profiles") }.getOrNull()
-            ?: return null
-        val profiles = array.mapNotNull { element ->
-            runCatching { parseProfile(element.asJsonObject) }.getOrNull()
+            ?: return unreadable(version)
+        var dropped = false
+        val parsed = ArrayList<Profile>(array.size())
+        for (element in array) {
+            val profile = runCatching {
+                val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@runCatching null
+                parseProfile(obj)
+            }.getOrNull()
+            if (profile == null) {
+                dropped = true
+            } else {
+                parsed += profile
+            }
         }
-        // Записи есть, но не распознана ни одна — данные повреждены, а не
-        // «пусто»: иначе первая же запись затёрла бы файл потерянными абонентами.
-        if (array.size() > 0 && profiles.isEmpty()) return null
+        // Записи есть, но не распознана ни одна — данные повреждены целиком,
+        // а не «пусто»: иначе экран выглядел бы как первый запуск.
+        if (array.size() > 0 && parsed.isEmpty()) {
+            return ProfileDecode(
+                state = ProfileState(),
+                damaged = true,
+                unreadable = true,
+                version = version,
+            )
+        }
         val activeId = runCatching {
             root.get("activeId")?.takeIf { !it.isJsonNull }?.asString?.trim()
         }.getOrNull()
-        return ProfileRules.sanitize(profiles, activeId)
+        val sanitized = ProfileRules.sanitize(parsed, activeId)
+        // Дубликат id/логина или обрезка по лимиту тоже потеря данных:
+        // остальных оставляем, но молчать об этом нельзя.
+        if (sanitized.profiles.size != parsed.size) dropped = true
+        return ProfileDecode(
+            state = sanitized,
+            damaged = dropped,
+            unreadable = false,
+            version = version,
+        )
+    }
+
+    private fun unreadable(version: Int = 0): ProfileDecode =
+        ProfileDecode(
+            state = ProfileState(),
+            damaged = true,
+            unreadable = true,
+            version = version,
+        )
+
+    /** null — поле есть, но версию нельзя считать совместимой. */
+    private fun readVersion(root: JsonObject): Int? {
+        val versionElement = root.get("version")
+        if (versionElement == null || versionElement.isJsonNull) return 0
+        val version = runCatching { versionElement.asInt }.getOrNull() ?: return null
+        if (version <= 0) return null
+        return version
     }
 
     private fun parseProfile(json: JsonObject): Profile? {

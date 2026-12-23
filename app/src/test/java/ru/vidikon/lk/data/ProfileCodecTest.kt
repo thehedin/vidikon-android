@@ -1,6 +1,7 @@
 package ru.vidikon.lk.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,18 +76,27 @@ class ProfileCodecTest {
         assertNull(ProfileCodec.decodeOrNull("{not json"))
         assertNull(ProfileCodec.decodeOrNull("null"))
         assertNull(ProfileCodec.decodeOrNull("[]"))
+        // Частичное повреждение тоже нельзя считать здоровым состоянием.
+        assertNull(
+            ProfileCodec.decodeOrNull(
+                """{"version":1,"profiles":["bad",{"id":"ok","login":"good","password":"p"}]}""",
+            ),
+        )
     }
 
     @Test
     fun `newer format version is rejected`() {
         // Запись более новой версии приложения нельзя прочитать и перезаписать:
         // неизвестные поля потерялись бы.
-        assertNull(ProfileCodec.decodeOrNull("""{"version":2,"profiles":[]}"""))
+        assertNull(ProfileCodec.decodeOrNull("""{"version":3,"profiles":[]}"""))
         assertNull(
             ProfileCodec.decodeOrNull(
-                """{"version":2,"profiles":[{"id":"1","login":"a","password":"p"}]}""",
+                """{"version":3,"profiles":[{"id":"1","login":"a","password":"p"}]}""",
             ),
         )
+        val decoded = ProfileCodec.decodeDetailed("""{"version":3,"profiles":[]}""")
+        assertTrue(decoded.damaged)
+        assertTrue(decoded.unreadable)
     }
 
     @Test
@@ -115,10 +125,13 @@ class ProfileCodecTest {
         """.trimIndent()
 
         val state = ProfileCodec.decode(raw)
+        val detailed = ProfileCodec.decodeDetailed(raw)
 
         assertEquals(listOf("ok"), state.profiles.map { it.id })
         assertEquals("ok", state.activeId)
         assertEquals(0L, state.profiles.single().updatedAt)
+        assertTrue(detailed.damaged)
+        assertEquals(listOf("ok"), detailed.state.profiles.map { it.id })
     }
 
     @Test
@@ -131,9 +144,13 @@ class ProfileCodecTest {
         """.trimIndent()
 
         val state = ProfileCodec.decode(raw)
+        val detailed = ProfileCodec.decodeDetailed(raw)
 
         assertEquals(listOf("ok"), state.profiles.map { it.id })
         assertEquals("ok", state.activeId)
+        assertTrue(detailed.damaged)
+        assertFalse(detailed.unreadable)
+        assertEquals(listOf("ok"), detailed.state.profiles.map { it.id })
     }
 
     @Test
@@ -147,9 +164,13 @@ class ProfileCodecTest {
         """.trimIndent()
 
         val state = ProfileCodec.decode(raw)
+        val detailed = ProfileCodec.decodeDetailed(raw)
 
         assertEquals(listOf("1", "3"), state.profiles.map { it.id })
         assertEquals("1", state.activeId)
+        // Дубликат не должен обнулять остальных, но это всё равно потеря записи.
+        assertTrue(detailed.damaged)
+        assertEquals(listOf("1", "3"), detailed.state.profiles.map { it.id })
     }
 
     @Test
@@ -162,9 +183,11 @@ class ProfileCodecTest {
         """.trimIndent()
 
         val state = ProfileCodec.decode(raw)
+        val detailed = ProfileCodec.decodeDetailed(raw)
 
         assertEquals(1, state.profiles.size)
         assertEquals("a", state.profiles.single().login)
+        assertTrue(detailed.damaged)
     }
 
     @Test
@@ -218,5 +241,30 @@ class ProfileCodecTest {
         assertTrue(state.profiles.isEmpty())
         assertNull(state.activeId)
         assertNull(state.active)
+        assertEquals(ProfileCodec.VERSION, ProfileCodec.decodeDetailed(ProfileCodec.encode(ProfileState())).version)
+        assertFalse(ProfileCodec.decodeDetailed(ProfileCodec.encode(ProfileState())).damaged)
+    }
+
+    @Test
+    fun `legacy format without version still reads`() {
+        val raw = """{"activeId":"1","profiles":[{"id":"1","login":"user","password":"p"}]}"""
+
+        val detailed = ProfileCodec.decodeDetailed(raw)
+
+        assertFalse(detailed.damaged)
+        assertEquals(0, detailed.version)
+        assertEquals("user", detailed.state.profiles.single().login)
+        assertEquals("1", detailed.state.activeId)
+    }
+
+    @Test
+    fun `version 1 healthy payload is readable`() {
+        val raw = """{"version":1,"activeId":"1","profiles":[{"id":"1","login":"user","password":"p"}]}"""
+
+        val detailed = ProfileCodec.decodeDetailed(raw)
+
+        assertFalse(detailed.damaged)
+        assertEquals(1, detailed.version)
+        assertEquals("1", detailed.state.activeId)
     }
 }
