@@ -349,7 +349,9 @@ fun StartField(
         } else {
             VisualTransformation.None
         },
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (isPassword) KeyboardType.Password else keyboardType,
+        ),
         trailingIcon = if (isPassword) {
             {
                 Icon(
