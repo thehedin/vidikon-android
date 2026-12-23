@@ -18,7 +18,7 @@ class PendingPaymentMatchTest {
         date: String,
         amount: String,
         paymentId: String = "1",
-        status: String? = null,
+        status: String? = "Принят",
     ) = Payment(date = date, amount = amount, status = status, paymentId = paymentId)
 
     /** Заявка отправлена 15 декабря 2026 в 10:00 — сравнение идёт по дням. */
@@ -92,6 +92,33 @@ class PendingPaymentMatchTest {
     fun `нечитаемая дата не закрывает заявку`() {
         val payments = listOf(payment("неизвестно", "100,00", paymentId = "8"))
         assertNull(matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt))
+    }
+
+    @Test
+    fun `пустой статус не закрывает заявку`() {
+        val payments = listOf(
+            payment("15 декабря 2026", "100,00", paymentId = "8", status = null),
+        )
+        assertNull(matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt))
+    }
+
+    @Test
+    fun `неизвестный статус не закрывает заявку`() {
+        val payments = listOf(
+            payment("15 декабря 2026", "100,00", paymentId = "8", status = "Новое состояние"),
+        )
+        assertNull(matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt))
+    }
+
+    @Test
+    fun `статус Принят закрывает заявку`() {
+        val payments = listOf(
+            payment("15 декабря 2026", "100,00", paymentId = "8", status = "Принят"),
+        )
+        assertEquals(
+            "8",
+            matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt)?.paymentId,
+        )
     }
 
     @Test
