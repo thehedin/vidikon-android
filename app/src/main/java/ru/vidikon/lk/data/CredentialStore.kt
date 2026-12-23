@@ -18,27 +18,40 @@ class CredentialStore(context: Context) {
 
     private val appContext = context.applicationContext
 
-    private val prefs: SharedPreferences by lazy {
-        EncryptedSharedPreferences.create(
-            context.applicationContext,
-            FILE_NAME,
-            MasterKey.Builder(context.applicationContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build(),
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
+    private val prefsCache = EncryptedPrefsCache {
+        runCatching {
+            EncryptedSharedPreferences.create(
+                appContext,
+                FILE_NAME,
+                MasterKey.Builder(appContext)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }.getOrNull()
     }
+
+    private var seenGeneration = 0
+
+    private val prefs: SharedPreferences?
+        get() {
+            if (seenGeneration != storeGeneration) {
+                prefsCache.invalidate()
+                seenGeneration = storeGeneration
+            }
+            return prefsCache.get()
+        }
 
     // Миграция, фоновый воркер и полный выход ходят сюда параллельно:
     // без общего lock чтение могло вернуть пару прямо посреди clear().
     fun load(): Pair<String, String>? = synchronized(accessLock) {
         // Файлы удалены аварийной очисткой: старый экземпляр хранилища отдал бы
         // уже удалённую пару, а запись воссоздала бы файл.
-        if (storageReset) return null
+        val store = prefs ?: return null
         try {
-            val login = prefs.getString(KEY_LOGIN, null)
-            val password = prefs.getString(KEY_PASSWORD, null)
+            val login = store.getString(KEY_LOGIN, null)
+            val password = store.getString(KEY_PASSWORD, null)
             if (login.isNullOrBlank() || password.isNullOrEmpty()) null else login to password
         } catch (exception: Exception) {
             // Читаемая пара не стирается при сбое чтения: потеря данных
@@ -52,9 +65,9 @@ class CredentialStore(context: Context) {
 
     fun save(login: String, password: String) {
         synchronized(accessLock) {
-            if (storageReset) return
+            val store = prefs ?: return
             try {
-                prefs.edit {
+                store.edit {
                     putString(KEY_LOGIN, login.trim())
                     putString(KEY_PASSWORD, password)
                 }
@@ -69,9 +82,9 @@ class CredentialStore(context: Context) {
 
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен: выход должен быть подтверждённым.
     fun clear(): Boolean = synchronized(accessLock) {
-        if (storageReset) return true
+        val store = prefs
         val cleared = try {
-            prefs.edit().clear().commit()
+            store?.edit()?.clear()?.commit() == true
         } catch (exception: Exception) {
             false
         } catch (error: LinkageError) {
@@ -85,7 +98,11 @@ class CredentialStore(context: Context) {
             // (например, от прошлой версии ОС) — удаляем и сообщаем реальный
             // результат.
             val deleted = deletePreferenceFiles(appContext, FILE_NAME)
-            if (deleted) storageReset = true
+            if (deleted) {
+                prefsCache.invalidate()
+                storeGeneration++
+                seenGeneration = storeGeneration
+            }
             deleted
         }
     }
@@ -93,9 +110,9 @@ class CredentialStore(context: Context) {
     private companion object {
         val accessLock = Any()
 
-        /** Файлы удалены аварийной очисткой: хранилище экземпляра больше не читаем. */
+        /** Поколение файлов: после удаления старый экземпляр хранилища не используем. */
         @Volatile
-        var storageReset = false
+        var storeGeneration = 0
         const val FILE_NAME = "vidikon_credentials"
         const val KEY_LOGIN = "login"
         const val KEY_PASSWORD = "password"
