@@ -323,8 +323,10 @@ class CabinetClient {
         currentPassword: String,
         newPassword: String,
         confirmPassword: String,
-    ): LoginResult = loginMutex.withLock {
-        changePasswordLocked(pendingToken, currentPassword, newPassword, confirmPassword)
+    ): LoginResult = withContext(NonCancellable) {
+        loginMutex.withLock {
+            changePasswordLocked(pendingToken, currentPassword, newPassword, confirmPassword)
+        }
     }
 
     private suspend fun changePasswordLocked(
@@ -508,8 +510,10 @@ class CabinetClient {
         newPassword: String,
         confirmPassword: String,
         loginName: String,
-    ): PasswordChangeResult = loginMutex.withLock {
-        changePasswordInSessionLocked(form, currentPassword, newPassword, confirmPassword, loginName)
+    ): PasswordChangeResult = withContext(NonCancellable) {
+        loginMutex.withLock {
+            changePasswordInSessionLocked(form, currentPassword, newPassword, confirmPassword, loginName)
+        }
     }
 
     private suspend fun changePasswordInSessionLocked(
@@ -1034,6 +1038,53 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     /** Для тестов: текущее поколение cookie-сессии. */
     internal fun sessionEpochForTest(): Int = sessionEpoch.current()
 
+    internal fun cookieJarForTest(): CookieJar = cookieJar
+
+    internal fun bindRequestEpochForTest(epoch: Int) {
+        requestEpoch.set(epoch)
+    }
+
+    internal fun unbindRequestEpochForTest() {
+        requestEpoch.remove()
+    }
+
+    internal fun cookieCountForTest(): Int = synchronized(cookieStore) {
+        cookieStore.values.sumOf { it.size }
+    }
+
+    internal fun rememberDashboardForTest(started: Int, dashboard: Dashboard) {
+        if (sessionEpoch.isCurrent(started)) cachedDashboard = dashboard
+    }
+
+    internal fun cachedDashboardForTest(): Dashboard? = cachedDashboard
+
+    internal fun rememberPendingForTest(token: String, pending: PendingChange) {
+        pendingChanges[token] = pending
+    }
+
+    internal fun pendingCountForTest(): Int = pendingChanges.size
+
+    internal suspend fun holdLoginMutexForTest(block: suspend () -> Unit) {
+        loginMutex.withLock { block() }
+    }
+
+    internal fun loginMutexLockedForTest(): Boolean = loginMutex.isLocked
+
+    /** Тот же путь, что у GET и неидемпотентного POST: отмена и NonCancellable. */
+    internal suspend fun executeCallForTest(
+        client: OkHttpClient,
+        request: Request,
+        cancelOnAbort: Boolean,
+    ): String {
+        val started = sessionEpoch.current()
+        val run: suspend () -> String = {
+            executePage(client, request, started, cancelOnAbort) { response ->
+                Page(response.body?.string().orEmpty(), request.url.toString())
+            }.html
+        }
+        return if (cancelOnAbort) run() else withContext(NonCancellable) { run() }
+    }
+
     private fun historyUrl(path: String, from: String?, to: String?): String {
         val builder = fullUrl(path).newBuilder()
         if (!from.isNullOrBlank() && !to.isNullOrBlank()) {
@@ -1136,43 +1187,46 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         // false — неидемпотентный POST: обрыв не должен отправить форму повторно.
         retryOnFailure: Boolean = true,
     ): Page {
-        val started = sessionEpoch.current()
-        val body = FormBody.Builder().apply {
-            fields.forEach { (name, value) -> add(name, value) }
-        }.build()
-        val request = Request.Builder()
-            .url(fullUrl(path))
-            .applyHeaders(referer, ajax)
-            .post(body)
-            .apply {
-                if (gatewayRedirect) tag(GatewayRedirect::class.java, GatewayRedirect)
+        val submitOnce: suspend () -> Page = {
+            val started = sessionEpoch.current()
+            val body = FormBody.Builder().apply {
+                fields.forEach { (name, value) -> add(name, value) }
+            }.build()
+            val request = Request.Builder()
+                .url(fullUrl(path))
+                .applyHeaders(referer, ajax)
+                .post(body)
+                .apply {
+                    if (gatewayRedirect) tag(GatewayRedirect::class.java, GatewayRedirect)
+                }
+                .build()
+            val client = if (retryOnFailure) http else httpNoRetry
+            // Неидемпотентный POST нельзя бросать на полпути: иначе пароль на
+            // сайте уже новый, а ответ и запись в профиль теряются вместе с отменой.
+            val page = executePage(client, request, started, cancelOnAbort = retryOnFailure) { response ->
+                val finalUrl = response.request.url
+                // Переход на внешний шлюз: тело страницы оплаты нам не нужно
+                // (его откроет WebView), а скачивание могли задержать на минуты.
+                val gatewayPage = gatewayRedirect && response.isSuccessful &&
+                    !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
+                val html = if (gatewayPage) {
+                    ""
+                } else {
+                    response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+                }
+                if (!response.isSuccessful) {
+                    throw httpError(response.code, html, finalUrl.toString())
+                }
+                Page(html, finalUrl.toString())
             }
-            .build()
-        val client = if (retryOnFailure) http else httpNoRetry
-        // Неидемпотентный POST нельзя бросать на полпути: иначе пароль на
-        // сайте уже новый, а ответ и запись в профиль теряются вместе с отменой.
-        val page = executePage(client, request, started, cancelOnAbort = retryOnFailure) { response ->
-            val finalUrl = response.request.url
-            // Переход на внешний шлюз: тело страницы оплаты нам не нужно
-            // (его откроет WebView), а скачивание могли задержать на минуты.
-            val gatewayPage = gatewayRedirect && response.isSuccessful &&
-                !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
-            val html = if (gatewayPage) {
-                ""
-            } else {
-                response.body?.readTextLimited(MAX_RESPONSE_BYTES).orEmpty()
+            // GET чужой эпохи отбрасываем. Неидемпотентный POST уже мог сменить
+            // пароль на сайте: ответ отдаём, cookie чужой эпохи jar не пишет.
+            if (!sessionEpoch.isCurrent(started) && retryOnFailure) {
+                throw CancellationException("Сессия кабинета сброшена")
             }
-            if (!response.isSuccessful) {
-                throw httpError(response.code, html, finalUrl.toString())
-            }
-            Page(html, finalUrl.toString())
+            page
         }
-        // GET чужой эпохи отбрасываем. Неидемпотентный POST уже мог сменить
-        // пароль на сайте: ответ отдаём, cookie чужой эпохи jar не пишет.
-        if (!sessionEpoch.isCurrent(started) && retryOnFailure) {
-            throw CancellationException("Сессия кабинета сброшена")
-        }
-        return page
+        return if (retryOnFailure) submitOnce() else withContext(NonCancellable) { submitOnce() }
     }
 
     private suspend fun executePage(
