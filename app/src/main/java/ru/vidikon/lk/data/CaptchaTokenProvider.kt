@@ -55,8 +55,16 @@ class CaptchaTokenProvider(context: Context) {
                     webView = null
                     pageReady = false
                     // Данные сайта и капчи не должны пережить полный выход.
-                    CookieManager.getInstance().removeAllCookies(null)
-                    CookieManager.getInstance().flush()
+                    val manager = CookieManager.getInstance()
+                    val pageUrl = webView?.url
+                    val cookies = pageUrl?.let { manager.getCookie(it) }.orEmpty()
+                    cookies.split(';').forEach { part ->
+                        val name = part.substringBefore('=').trim()
+                        if (name.isNotEmpty() && pageUrl != null) {
+                            manager.setCookie(pageUrl, "$name=; Max-Age=0")
+                        }
+                    }
+                    manager.flush()
                     WebStorage.getInstance().deleteAllData()
                 }
             }
