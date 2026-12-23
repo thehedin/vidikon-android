@@ -64,6 +64,10 @@ internal class ProfileVault(
     fun saveCopy(): Boolean {
         val raw = blobs.get(KEY_STATE) ?: return false
         if (!ProfileCodec.decodeDetailed(raw).damaged) return false
+        // Первая спасательная копия важнее повторной: её нельзя затереть
+        // уже изменённой повреждённой строкой.
+        val existing = blobs.get(KEY_RESCUE)?.takeIf { it.isNotBlank() }
+        if (existing != null) return true
         return blobs.commit(mapOf(KEY_RESCUE to raw))
     }
 
@@ -75,7 +79,7 @@ internal class ProfileVault(
         val raw = blobs.get(KEY_STATE) ?: return null
         val decoded = ProfileCodec.decodeDetailed(raw)
         if (!decoded.damaged) return decoded.state
-        if (!blobs.commit(mapOf(KEY_RESCUE to raw))) return null
+        if (!preserveRescue(raw)) return null
         if (!writeReplacing(decoded.state, previousRaw = raw)) return null
         return decoded.state
     }
@@ -84,7 +88,7 @@ internal class ProfileVault(
     fun resetDamaged(): Boolean {
         val raw = blobs.get(KEY_STATE) ?: return false
         if (!ProfileCodec.decodeDetailed(raw).damaged) return false
-        if (!blobs.commit(mapOf(KEY_RESCUE to raw))) return false
+        if (!preserveRescue(raw)) return false
         return writeReplacing(ProfileState(), previousRaw = raw)
     }
 
@@ -95,7 +99,9 @@ internal class ProfileVault(
     fun rollback(): ProfileInspection? {
         val backup = blobs.get(KEY_BACKUP)?.takeIf { it.isNotBlank() }
         val rescue = blobs.get(KEY_RESCUE)?.takeIf { it.isNotBlank() }
-        val candidate = backup ?: rescue ?: return null
+        val candidate = listOfNotNull(backup, rescue).firstOrNull { raw ->
+            ru.vidikon.lk.rollbackCandidateHealthy(raw)
+        } ?: return null
         val current = blobs.get(KEY_STATE)
         val updates = linkedMapOf<String, String?>(KEY_STATE to candidate)
         if (!current.isNullOrBlank() && current != candidate) {
@@ -123,7 +129,10 @@ internal class ProfileVault(
             state = decoded.state,
             damaged = decoded.damaged,
             readable = true,
-            canRollback = !backup.isNullOrBlank() || !rescue.isNullOrBlank(),
+            canRollback = listOfNotNull(
+                backup?.takeIf { it.isNotBlank() },
+                rescue?.takeIf { it.isNotBlank() },
+            ).any { ru.vidikon.lk.rollbackCandidateHealthy(it) },
             copySaved = !rescue.isNullOrBlank(),
         )
     }
@@ -135,6 +144,12 @@ internal class ProfileVault(
                 KEY_STATE to ProfileCodec.encode(state),
             ),
         )
+
+    private fun preserveRescue(raw: String): Boolean {
+        val existing = blobs.get(KEY_RESCUE)?.takeIf { it.isNotBlank() }
+        if (existing != null) return true
+        return blobs.commit(mapOf(KEY_RESCUE to raw))
+    }
 
     private fun writeReplacing(state: ProfileState, previousRaw: String?): Boolean {
         val updates = linkedMapOf<String, String?>(
