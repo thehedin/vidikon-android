@@ -16,8 +16,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ru.vidikon.lk.data.AddProfileResult
 import ru.vidikon.lk.data.BalanceResponse
@@ -2426,8 +2424,6 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun adoptRepository(next: VidikonRepository) {
         val previous = repository
         repository = next
-        // Сессия новая: накопленная метка повторного входа больше не действует.
-        lastReauthAt = 0L
         previous.logout()
     }
 
@@ -2621,59 +2617,60 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Только чтение: при истёкшей сессии один раз молча входим и повторяем. */
-    private suspend fun <T> readSession(block: suspend () -> T): T = try {
-        block()
-    } catch (exception: SessionExpiredException) {
-        reauthenticate()
-        block()
+    private suspend fun <T> readSession(block: suspend () -> T): T {
+        // Клиент захватываем до запроса: иначе после смены абонента повтор
+        // мог бы уйти уже в чужой репозиторий.
+        val client = repository
+        val epoch = sessionEpoch
+        return try {
+            block()
+        } catch (exception: SessionExpiredException) {
+            reauthenticate(client, epoch)
+            // Пока шёл повторный вход, абонент мог смениться: повторять
+            // исходный запрос уже на другом клиенте нельзя.
+            if (repository !== client || sessionEpoch != epoch) {
+                throw CancellationException()
+            }
+            block()
+        }
     }
 
-    /** Сериализует повторные входы: параллельный login() стёр бы cookie первого. */
-    private val reauthMutex = Mutex()
-
-    /** Момент завершения последнего успешного повторного входа (0 — не было). */
-    @Volatile
-    private var lastReauthAt: Long = 0L
+    /**
+     * Повторные входы одного клиента идут одним полётом: параллельный login()
+     * стёр бы cookie первого. Чужой клиент в этот полёт не входит.
+     */
+    private val reauthGate = SessionReauthGate<VidikonRepository>()
 
     /**
      * Повторный вход после истёкшей сессии. Отличаем подтверждённый отказ
      * в учётных данных от сетевого сбоя: в первом случае сессию нужно
      * завершить, во втором — показать сетевую ошибку и сохранить сессию.
      */
-    private suspend fun reauthenticate() {
+    private suspend fun reauthenticate(client: VidikonRepository, epoch: Int) {
         // Входим именно тайными данными текущей сессии. Активный профиль в
         // хранилище мог уже смениться (например, удалением), и повторный вход
         // под ним подменил бы абонента в открытом кабинете.
         val login = uiState.sessionLogin
         val password = uiState.sessionPassword
         if (login.isNullOrBlank() || password.isNullOrBlank()) throw SessionExpiredException()
-        val enteredAt = System.currentTimeMillis()
-        reauthMutex.withLock {
-            // Пока корутина ждала mutex, другая могла уже восстановить сессию
-            // теми же данными: второй вход стёр бы её cookie посреди работы.
-            if (lastReauthAt > enteredAt) return
-            when (val result = repository.login(login, password)) {
-                is LoginResult.Success -> {
-                    lastReauthAt = System.currentTimeMillis()
-                }
-                is LoginResult.PasswordChangeRequired -> {
-                    lastReauthAt = 0L
-                    // Учётные данные верны, но кабинет требует смену пароля.
-                    // Не выдаём это за истёкшую сессию и не теряем cookie.
+        reauthGate.reauthenticate(
+            key = client,
+            login = { client.login(login, password) },
+            onPasswordChange = { pendingToken, form ->
+                // Учётные данные верны, но кабинет требует смену пароля.
+                // Не выдаём это за истёкшую сессию и не теряем cookie.
+                // Токен и форму пишем только в ту сессию, чей клиент входил:
+                // иначе смена абонента открыла бы чужой экран смены пароля.
+                if (repository === client && sessionEpoch == epoch) {
                     uiState = uiState.copy(
                         sessionLogin = login,
                         sessionPassword = password,
-                        pendingToken = result.pendingToken,
-                        passwordChangeForm = result.form,
+                        pendingToken = pendingToken,
+                        passwordChangeForm = form,
                     )
-                    throw PasswordChangeRequiredException()
                 }
-                is LoginResult.Failure -> {
-                    lastReauthAt = 0L
-                    throw SessionExpiredException()
-                }
-            }
-        }
+            },
+        )
     }
 
     private fun isSessionBusy(): Boolean =
@@ -2820,7 +2817,6 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         vkPostsJob = null
         repository.logout()
         repository = VidikonRepository()
-        lastReauthAt = 0L
         restartSessionScope()
     }
 
