@@ -100,6 +100,9 @@ private fun defaultPeriod(): Pair<String, String> {
     return formatDate(calendar) to to
 }
 
+/** Начальный период считается один раз на оба поля (иначе расходится на границе суток). */
+private val initialPeriod = defaultPeriod()
+
 /**
  * Сколько раз пробуем автоматический вход при старте/из уведомления.
  * Сеть после долгого простоя может ответить с задержкой или разовым сбоем —
@@ -150,8 +153,8 @@ data class UiState(
     val vkLoaded: Boolean = false,
     val pendingToken: String? = null,
     val passwordChangeForm: PasswordChangeForm? = null,
-    val periodFrom: String = defaultPeriod().first,
-    val periodTo: String = defaultPeriod().second,
+    val periodFrom: String = initialPeriod.first,
+    val periodTo: String = initialPeriod.second,
     val paymentForm: PaymentFormInfo? = null,
     /** Нативное окно оплаты открыто: шлюз показывается внутри приложения. */
     val paymentGatewayUrl: String? = null,
@@ -1543,6 +1546,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val attemptSum = store.pendingPaymentSum
+        val epoch = sessionEpoch
         creditCheckJob = sessionScope.launch {
             var credited: Payment? = null
             var balanceText: String? = null
@@ -1571,6 +1575,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (credited != null) {
                     val dashboard = readSession { repository.dashboard() }
+                    // Пока шёл запрос, сессию могли сменить или закрыть.
+                    if (!isCurrent(epoch)) return@launch
                     balanceText = listOfNotNull(
                         dashboard.balance.balance,
                         dashboard.balance.currency,
@@ -1585,11 +1591,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             } catch (exception: SessionExpiredException) {
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
                 return@launch
+            } catch (exception: PasswordChangeRequiredException) {
+                // Кабинет требует смену пароля: экран уже открыт, опрос не нужен.
+                return@launch
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 // Проверка не удалась — заявка осталась, воркер догонит её сам.
             }
+            if (!isCurrent(epoch)) return@launch
             uiState = uiState.copy(
                 paymentResult = PaymentResult(
                     credited = credited != null,
@@ -1601,7 +1611,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 // Пока экран результата открыт — проверяем каждые 10 секунд.
                 startCreditPolling(startedAt, profileId)
             }
-        }.also { paymentJob = it }
+        }
     }
 
     /**
@@ -1624,6 +1634,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 if ((uiState.activeProfileId ?: LEGACY_PROFILE_ID) != profileId) break
                 if (System.currentTimeMillis() - startedAt >= PAYMENT_PENDING_TTL_MS) break
                 if (System.currentTimeMillis() >= pollDeadline) break
+                // Смена пароля: POST-логин каждые 10 секунд бессмыслен.
+                if (uiState.pendingToken != null) break
                 try {
                     val payments = readSession { repository.paymentHistory() }
                     var credited: Payment? = null
@@ -1646,6 +1658,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     }
                     if (credited != null) {
                         val dashboard = readSession { repository.dashboard() }
+                        // Абонента могли сменить, пока шёл запрос.
+                        if ((uiState.activeProfileId ?: LEGACY_PROFILE_ID) != profileId) break
                         val balanceText = listOfNotNull(
                             dashboard.balance.balance,
                             dashboard.balance.currency,
@@ -1675,6 +1689,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 } catch (exception: SessionExpiredException) {
                     loseSession("Сессия истекла. Войдите в кабинет снова.")
                     break
+                } catch (exception: PasswordChangeRequiredException) {
+                    break
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Exception) {
@@ -1691,9 +1707,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         resultPollJob?.cancel()
         resultPollJob = null
         uiState = uiState.copy(paymentResult = null)
-        // Окно закрыто — фоновую проверку останавливаем: зачисление дойдёт
-        // до пользователя тихой проверкой при возвращении в приложение.
-        PaymentCheckWorker.cancel(getApplication())
+        // Фоновую проверку не отменяем: если зачисление придёт позже,
+        // именно воркер покажет подтверждение.
     }
 
     /** Приложение вернулось на передний план: заявка могла ждать зачисления,
@@ -1731,8 +1746,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 if (now - startedAt >= PAYMENT_PENDING_TTL_MS) {
                     // Срок истёк: шлюз, скорее всего, покинули без оплаты.
                     synchronized(notificationStateLock) {
-                        store.pendingPaymentSum = null
-                        store.pendingPaymentStartedAt = 0L
+                        if (store.pendingPaymentStartedAt == startedAt) {
+                            store.pendingPaymentSum = null
+                            store.pendingPaymentStartedAt = 0L
+                        }
                     }
                     return@launch
                 }
@@ -1955,9 +1972,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    NotificationStateStore(getApplication()).clearProfile(id)
+                    synchronized(notificationStateLock) {
+                        NotificationStateStore(getApplication()).clearProfile(id)
+                        AppNotifications.cancelProfile(getApplication(), id)
+                    }
                 }
-                AppNotifications.cancelProfile(getApplication(), id)
                 uiState = uiState.copy(
                     profileBusy = false,
                     savedProfiles = state.profiles,
@@ -2615,6 +2634,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             activeProfileId = saved.activeId,
             profilesLoaded = true,
             notificationOpenPending = silent,
+            // Выход мог начаться раньше: не открываем вход заново, пока
+            // очистка не завершена.
+            wipePending = uiState.wipePending,
+            wipeRecovered = uiState.wipeRecovered,
         )
         sessionBackup?.repository?.logout()
         sessionBackup = null

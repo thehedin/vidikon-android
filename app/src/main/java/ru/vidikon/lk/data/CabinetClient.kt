@@ -90,10 +90,18 @@ class CabinetClient {
                 // путями (/ и /api) — разные cookie, их нельзя схлопывать.
                 fun key(cookie: Cookie): String =
                     "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                // RFC 6265: ответ может ставить cookie только своему хосту
+                // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
+                val host = url.host.lowercase()
+                val accepted = cookies.filter { cookie ->
+                    val domain = cookie.domain.trimStart('.').lowercase()
+                    host == domain || host.endsWith(".$domain")
+                }
+                if (accepted.isEmpty()) return
                 val merged = cookieStore[url.host].orEmpty()
                     .associateBy(::key)
                     .toMutableMap()
-                cookies.forEach { merged[key(it)] = it }
+                accepted.forEach { merged[key(it)] = it }
                 cookieStore[url.host] = merged.values.toList()
             }
         }
@@ -402,6 +410,8 @@ class CabinetClient {
      * Возвращает обычную сессию, если сайт больше не требует смены пароля.
      */
     suspend fun continueWithCurrentPassword(): LoginResult = try {
+        // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
+        cachedDashboard = null
         val dashboard = dashboard()
         LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
     } catch (exception: PasswordChangeRequiredException) {
@@ -491,6 +501,8 @@ class CabinetClient {
     suspend fun dashboard(): Dashboard = cachedDashboard ?: loadDashboard().also { cachedDashboard = it }
 
     suspend fun payments(from: String? = null, to: String? = null): PaymentsResponse {
+        // История запрашивается и после зачисления: кэш кабинета устарел.
+        cachedDashboard = null
         val history = fetch(historyUrl("/api.php?r=payment/history", from, to))
         if (looksLikeLogin(history)) throw SessionExpiredException()
         ensureNotPasswordChange(history)
@@ -512,6 +524,8 @@ class CabinetClient {
      * полный payments() тянет ещё и историю обещанных платежей.
      */
     suspend fun paymentHistory(): List<Payment> {
+        // История запрашивается и после зачисления: кэш кабинета устарел.
+        cachedDashboard = null
         val history = fetch(historyUrl("/api.php?r=payment/history", null, null))
         if (looksLikeLogin(history)) throw SessionExpiredException()
         ensureNotPasswordChange(history)
@@ -1097,7 +1111,8 @@ private fun normalizeAlert(text: String): String =
 
 private fun errorText(html: String): String? {
     val doc = Jsoup.parse(html)
-    return listOf(".alert-error", ".error", ".errorSummary", ".page-message")
+    // .page-message не берём: это общий баннер, в нём бывает и успех.
+    return listOf(".alert-error", ".error", ".errorSummary")
         .firstNotNullOfOrNull { selector ->
             normalizeAlert(doc.selectFirst(selector)?.text().orEmpty()).takeIf { it.isNotEmpty() }
         }

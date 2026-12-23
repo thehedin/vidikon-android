@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -88,7 +89,11 @@ class VkClient {
     }
 
     internal fun parseWallPosts(html: String, limit: Int): List<VkPost> {
-        val start = html.indexOf("{\"apiPrefetchCache\"")
+        // Ищем ключ, а не точную строку: ВК может вставить пробелы,
+        // и лента молча становилась пустой.
+        val marker = html.indexOf("\"apiPrefetchCache\"")
+        if (marker < 0) return emptyList()
+        val start = html.lastIndexOf('{', marker)
         if (start < 0) return emptyList()
 
         // Битый/обрезанный JSON не должен ронять экран новостей и worker.
@@ -162,7 +167,14 @@ class VkClient {
 
         val resolved = targets.map { url ->
             async {
-                url to runCatching { resolveVkLink(url) }.getOrElse { url }
+                url to try {
+                    resolveVkLink(url)
+                } catch (exception: CancellationException) {
+                    // Отмена ленты не должна ждать все ссылки.
+                    throw exception
+                } catch (exception: Exception) {
+                    url
+                }
             }
         }.awaitAll()
             // Неудачно раскрытые ссылки (осталась исходная короткая) не переписываем:

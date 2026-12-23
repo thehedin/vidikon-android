@@ -166,6 +166,8 @@ class ProfileStore(context: Context) {
         // Удаляем файл целиком вместе с его ключами, как это делает
         // SecurityStore.clear() — данные абонентов важнее сохранения отказа.
         if (deletePreferenceFiles(appContext, FILE_NAME)) {
+            // До перезапуска процесса старый экземпляр хранилища не используем.
+            storageReset = true
             lastKnown = ProfileState()
             return true
         }
@@ -195,6 +197,9 @@ class ProfileStore(context: Context) {
 
     /** null — хранилище не читается или данные повреждены; писать нельзя. */
     private fun read(): ProfileState? {
+        // Файлы удалены аварийной очисткой: старый экземпляр хранилища отдал бы
+        // уже удалённые профили, а запись воссоздала бы файл.
+        if (storageReset) return null
         val store = prefs ?: return null
         val raw = try {
             store.getString(KEY_STATE, null)
@@ -208,6 +213,7 @@ class ProfileStore(context: Context) {
 
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен, чтобы не потерять профиль при сбое записи.
     private fun write(state: ProfileState): Boolean {
+        if (storageReset) return false
         val store = prefs ?: return false
         val saved = runCatching {
             store.edit()
@@ -226,6 +232,10 @@ class ProfileStore(context: Context) {
          * ProfileStore, и раздельные lock'и не защищали бы общий файл.
          */
         val accessLock = Any()
+
+        /** Файлы удалены аварийной очисткой: хранилище экземпляра больше не читаем. */
+        @Volatile
+        var storageReset = false
 
         const val FILE_NAME = "vidikon_profiles"
         const val KEY_STATE = "state"
