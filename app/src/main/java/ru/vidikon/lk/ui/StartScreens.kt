@@ -1007,7 +1007,9 @@ fun LeadFormScreen(vm: VidikonViewModel, onBack: () -> Unit) {
     val state = vm.uiState
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
-    var agreed by remember { mutableStateOf(true) }
+    // Согласие на обработку ПД должно быть осознанным действием,
+    // а не заранее отмеченной галочкой (152-ФЗ).
+    var agreed by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.openLeadForm() }
 
@@ -1058,7 +1060,9 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
     var flat by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
-    var agreed by remember { mutableStateOf(true) }
+    // Согласие на обработку ПД должно быть осознанным действием,
+    // а не заранее отмеченной галочкой (152-ФЗ).
+    var agreed by remember { mutableStateOf(false) }
     var streetPicker by remember { mutableStateOf(false) }
     var buildingPicker by remember { mutableStateOf(false) }
 

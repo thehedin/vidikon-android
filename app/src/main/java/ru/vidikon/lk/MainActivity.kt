@@ -446,6 +446,14 @@ fun VidikonApp(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) vm.onAppResumed()
+            if (event == Lifecycle.Event.ON_STOP) {
+                // Уход в фон запирает сразу (если защита включена): PIN
+                // защищает не только холодный старт.
+                if (securitySettings.enabled || securitySettings.corrupted) {
+                    AppLockSession.unlocked = false
+                    appLocked = true
+                }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
