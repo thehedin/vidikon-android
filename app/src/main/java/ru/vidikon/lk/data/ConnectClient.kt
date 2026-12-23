@@ -255,8 +255,13 @@ class ConnectClient(
             .apply { if (begetCookie) header("Cookie", BEGET_CHALLENGE_COOKIE) }
             .build()
         http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw ConnectException("Сайт провайдера недоступен")
-            response.body?.string().orEmpty()
+            val body = response.body?.string().orEmpty()
+            // Челендж Beget приходит и с ошибочным кодом: его тело нужно
+            // разобрать, чтобы повтор с cookie состоялся.
+            if (!response.isSuccessful && !isBegetChallenge(body)) {
+                throw ConnectException("Сайт провайдера недоступен (HTTP ${response.code})")
+            }
+            body
         }
     }
 

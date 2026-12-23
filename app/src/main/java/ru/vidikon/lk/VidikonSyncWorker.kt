@@ -556,13 +556,15 @@ class VidikonSyncWorker(
             // Пополнение 1-го числа не должно считаться списанием и глушить
             // предупреждение о балансе на весь месяц.
             val status = payment.status.orEmpty().lowercase()
-            if (listOf("зачисл", "поступ", "пополн").any { status.contains(it) }) {
+            if (listOf("зачисл", "поступ", "пополн", "возврат").any { status.contains(it) }) {
                 return@any false
             }
             // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
             // чем молчать месяц.
             val amount = parseMoney(payment.amount) ?: return@any false
-            kotlin.math.abs(amount) + 0.005 >= rent * 0.9
+            // Близкая к абонплате сумма, а не «любая не меньше»: иначе один
+            // платёж 900 закрывал бы две услуги по 500.
+            kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)
         }
     }
 
@@ -722,19 +724,22 @@ internal fun parseCabinetDate(raw: String?): Triple<Int, Int, Int>? {
     val value = raw?.trim().orEmpty()
     // Формат ISO проверяем первым: иначе «2026-09-28» может совпасть
     // с шаблоном «26-09-28» и дать неверный год.
-    Regex("""(\d{4})-(\d{2})-(\d{2})""").find(value)?.let { match ->
-        return Triple(
-            match.groupValues[3].toInt(),
-            match.groupValues[2].toInt(),
-            match.groupValues[1].toInt(),
-        )
+    // Анкоры по цифрам и проверка диапазонов: иначе «2026-9-28» читалось как
+    // 26.09.2028, а «Договор 123-45-67» — как 23.45.2067 и давало ложное
+    // зачисление в сопоставлении платежей.
+    Regex("""(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)""").find(value)?.let { match ->
+        val day = match.groupValues[3].toInt()
+        val month = match.groupValues[2].toInt()
+        if (day in 1..31 && month in 1..12) {
+            return Triple(day, month, match.groupValues[1].toInt())
+        }
     }
-    Regex("""(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2,4})""").find(value)?.let { match ->
-        return Triple(
-            match.groupValues[1].toInt(),
-            match.groupValues[2].toInt(),
-            normalizeYear(match.groupValues[3].toInt()),
-        )
+    Regex("""(?<!\d)(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2,4})(?!\d)""").find(value)?.let { match ->
+        val day = match.groupValues[1].toInt()
+        val month = match.groupValues[2].toInt()
+        if (day in 1..31 && month in 1..12) {
+            return Triple(day, month, normalizeYear(match.groupValues[3].toInt()))
+        }
     }
     Regex("""(\d{1,2})\s+([А-Яа-яЁё]+)\s+(\d{2,4})""").find(value)?.let { match ->
         val month = RU_MONTHS[match.groupValues[2].lowercase(Locale.ROOT)] ?: return@let

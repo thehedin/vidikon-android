@@ -3,6 +3,7 @@ package ru.vidikon.lk.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.google.gson.JsonParser
@@ -53,6 +54,10 @@ class CaptchaTokenProvider(context: Context) {
                     webView?.destroy()
                     webView = null
                     pageReady = false
+                    // Данные сайта и капчи не должны пережить полный выход.
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                    WebStorage.getInstance().deleteAllData()
                 }
             }
         }
@@ -63,11 +68,12 @@ class CaptchaTokenProvider(context: Context) {
     /** Токен (action «Form»); null — страница или капча недоступны. */
     suspend fun token(): String? = mutex.withLock {
         withContext(Dispatchers.Main) {
-            withTimeoutOrNull(MINT_TIMEOUT_MS) {
-                val view = ensureWebView()
-                if (!ensurePageReady(view)) return@withTimeoutOrNull null
-                mintToken(view)
-            }
+            val view = ensureWebView()
+            // Сначала страница (у неё свой дедлайн), затем выпуск токена:
+            // иначе медленная загрузка съедала всё время минта.
+            val ready = withTimeoutOrNull(READY_TIMEOUT_MS + 5_000L) { ensurePageReady(view) }
+            if (ready != true) return@withContext null
+            withTimeoutOrNull(MINT_TIMEOUT_MS) { mintToken(view) }
         }
     }
 

@@ -33,6 +33,9 @@ class CredentialStore(context: Context) {
     // Миграция, фоновый воркер и полный выход ходят сюда параллельно:
     // без общего lock чтение могло вернуть пару прямо посреди clear().
     fun load(): Pair<String, String>? = synchronized(accessLock) {
+        // Файлы удалены аварийной очисткой: старый экземпляр хранилища отдал бы
+        // уже удалённую пару, а запись воссоздала бы файл.
+        if (storageReset) return null
         try {
             val login = prefs.getString(KEY_LOGIN, null)
             val password = prefs.getString(KEY_PASSWORD, null)
@@ -49,6 +52,7 @@ class CredentialStore(context: Context) {
 
     fun save(login: String, password: String) {
         synchronized(accessLock) {
+            if (storageReset) return
             try {
                 prefs.edit {
                     putString(KEY_LOGIN, login.trim())
@@ -65,6 +69,7 @@ class CredentialStore(context: Context) {
 
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен: выход должен быть подтверждённым.
     fun clear(): Boolean = synchronized(accessLock) {
+        if (storageReset) return true
         val cleared = try {
             prefs.edit().clear().commit()
         } catch (exception: Exception) {
@@ -79,12 +84,18 @@ class CredentialStore(context: Context) {
             // Хранилище через API не очистить: файл мог остаться на диске
             // (например, от прошлой версии ОС) — удаляем и сообщаем реальный
             // результат.
-            deletePreferenceFiles(appContext, FILE_NAME)
+            val deleted = deletePreferenceFiles(appContext, FILE_NAME)
+            if (deleted) storageReset = true
+            deleted
         }
     }
 
     private companion object {
         val accessLock = Any()
+
+        /** Файлы удалены аварийной очисткой: хранилище экземпляра больше не читаем. */
+        @Volatile
+        var storageReset = false
         const val FILE_NAME = "vidikon_credentials"
         const val KEY_LOGIN = "login"
         const val KEY_PASSWORD = "password"

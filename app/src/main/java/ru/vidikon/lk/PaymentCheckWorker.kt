@@ -78,7 +78,9 @@ class PaymentCheckWorker(
                 // гасим тихо: если деньги всё же дойдут, общее уведомление
                 // «новый платёж» покажет их (при включённой категории).
                 synchronized(notificationStateLock) {
-                    if (!WipeState.isPending(applicationContext)) {
+                    if (!WipeState.isPending(applicationContext) &&
+                        state.pendingPaymentStartedAt == startedAt
+                    ) {
                         state.pendingPaymentSum = null
                         state.pendingPaymentStartedAt = 0L
                     }
@@ -142,7 +144,9 @@ class PaymentCheckWorker(
                             // сообщение о зачислении (повтор заменит то же
                             // уведомление, а не создаст второе).
                             synchronized(notificationStateLock) {
-                                if (!WipeState.isPending(applicationContext)) {
+                                if (!WipeState.isPending(applicationContext) &&
+                                    state.pendingPaymentStartedAt == startedAt
+                                ) {
                                     val known = payments.mapNotNull { paymentKey(it) }
                                     state.seenPaymentKeys =
                                         (known + state.seenPaymentKeys.sorted()).distinct()
@@ -274,6 +278,8 @@ internal fun matchPendingPayment(
 internal fun paymentIsCredited(status: String?): Boolean {
     val value = status?.trim()?.lowercase().orEmpty()
     if (value.isEmpty()) return true
-    return listOf("отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен", "возврат")
-        .none { value.contains(it) }
+    return listOf(
+        "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен",
+        "возврат", "отказ", "ожида", "обработ",
+    ).none { value.contains(it) }
 }

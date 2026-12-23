@@ -3198,11 +3198,13 @@ private fun isValidIsoDate(value: String): Boolean {
 
 /** Значение для поля «Сумма платежа»: без валюты, с точкой как разделителем. */
 private fun amountInput(value: Double): String {
-    val rounded = Math.round(value * 100) / 100.0
-    return if (rounded % 1.0 == 0.0) {
-        rounded.toLong().toString()
+    // BigDecimal, а не double: 1.005 * 100 = 100.49999..., и копейка терялась.
+    val rounded = java.math.BigDecimal.valueOf(value)
+        .setScale(2, java.math.RoundingMode.HALF_UP)
+    return if (rounded.stripTrailingZeros().scale() <= 0) {
+        rounded.toBigInteger().toString()
     } else {
-        String.format(Locale.ROOT, "%.2f", rounded)
+        rounded.toPlainString()
     }
 }
 
