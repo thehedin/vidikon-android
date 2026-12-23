@@ -70,10 +70,10 @@ class PaymentCheckWorker(
             // Выход мог начаться во время проверки предыдущего абонента.
             if (WipeState.isPending(applicationContext)) return stillPending
             val state = NotificationStateStore(applicationContext, profileId)
-            val startedAt = state.pendingPaymentStartedAt
+            val startedAt = synchronized(notificationStateLock) { state.pendingPaymentStartedAt }
             if (startedAt == 0L) continue
             val now = System.currentTimeMillis()
-            if (now - startedAt >= PENDING_TTL_MS) {
+            if (pendingPaymentExpired(startedAt, now)) {
                 // Срок истёк: шлюз, скорее всего, покинули без оплаты. Заявку
                 // гасим тихо: если деньги всё же дойдут, общее уведомление
                 // «новый платёж» покажет их (при включённой категории).
@@ -96,6 +96,17 @@ class PaymentCheckWorker(
                             stillPending = true
                             continue
                         }
+                        if (pendingPaymentExpired(startedAt, System.currentTimeMillis())) {
+                            synchronized(notificationStateLock) {
+                                if (!WipeState.isPending(applicationContext) &&
+                                    state.pendingPaymentStartedAt == startedAt
+                                ) {
+                                    state.pendingPaymentSum = null
+                                    state.pendingPaymentStartedAt = 0L
+                                }
+                            }
+                            continue
+                        }
                         val match = synchronized(notificationStateLock) {
                             if (WipeState.isPending(applicationContext)) return stillPending
                             matchPendingPayment(
@@ -109,7 +120,7 @@ class PaymentCheckWorker(
                             // Проверка профиля и показ идут под тем же lock, что и
                             // wipe/удаление: иначе уведомление удалённого абонента
                             // могло появиться после cancelProfile.
-                            synchronized(notificationStateLock) {
+                            val shown = synchronized(notificationStateLock) {
                                 if (WipeState.isPending(applicationContext) ||
                                     (profileId != LEGACY_PROFILE_ID &&
                                         profileStore.state().profiles.none { it.id == profileId })
@@ -118,7 +129,9 @@ class PaymentCheckWorker(
                                 }
                                 // Уведомление — ответ на действие самого пользователя:
                                 // категория «Новые платежи» на него не влияет.
-                                if (preferences.master) {
+                                if (!preferences.master) {
+                                    true
+                                } else {
                                     val profile = if (profileId == LEGACY_PROFILE_ID) {
                                         null
                                     } else {
@@ -132,6 +145,10 @@ class PaymentCheckWorker(
                                         amount = parseMoney(match.amount),
                                     )
                                 }
+                            }
+                            if (!shown) {
+                                stillPending = true
+                                continue
                             }
                             // Снимок для списка профилей: зачисление меняет баланс.
                             if (profileId != LEGACY_PROFILE_ID) {
@@ -252,8 +269,8 @@ internal fun matchPendingPayment(
     val attemptDay = calendar.get(Calendar.YEAR) * 10_000 +
         (calendar.get(Calendar.MONTH) + 1) * 100 +
         calendar.get(Calendar.DAY_OF_MONTH)
-    val expectedAmount = parseMoney(expectedSum)
-    return payments
+    val expectedAmount = parseMoney(expectedSum) ?: parseUserMoney(expectedSum)
+    val candidates = payments
         .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
         .distinctBy { it.first }
         .filter { (key, payment) ->
@@ -263,16 +280,25 @@ internal fun matchPendingPayment(
             key !in seenKeys && day != 0 && day >= attemptDay &&
                 paymentIsCredited(payment.status)
         }
-        .minWithOrNull(
-            compareBy<Pair<String, Payment>> { paymentDayNumber(it.second) }
-                // При равных днях предпочитаем сумму заявки.
-                .thenBy {
-                    val amount = parseMoney(it.second.amount)
-                    if (expectedAmount != null && amount != null && amount == expectedAmount) 0 else 1
-                }
-                // Один день и сумма: самая старая запись по номеру платежа.
-                .thenBy { it.second.paymentId?.trim()?.toLongOrNull() ?: Long.MAX_VALUE },
-        )?.second
+    val pool = if (expectedAmount == null) {
+        candidates
+    } else {
+        val exact = candidates.filter { (_, payment) ->
+            val amount = parseMoney(payment.amount) ?: parseUserMoney(payment.amount)
+            amount != null && kotlin.math.abs(amount - expectedAmount) < 0.005
+        }
+        when {
+            exact.isNotEmpty() -> exact
+            // Сумму можно изменить на шлюзе: единственный новый платёж
+            // закрывает заявку. Несколько чужих сумм того же дня — нет.
+            candidates.size == 1 -> candidates
+            else -> emptyList()
+        }
+    }
+    return pool.minWithOrNull(
+        compareBy<Pair<String, Payment>> { paymentDayNumber(it.second) }
+            .thenBy { it.second.paymentId?.trim()?.toLongOrNull() ?: Long.MAX_VALUE },
+    )?.second
 }
 
 /**
@@ -286,9 +312,57 @@ internal fun holdPendingPaymentKey(
     expectedSum: String? = null,
 ): String? {
     if (startedAt == 0L) return null
-    return matchPendingPayment(payments, seenKeys, startedAt, expectedSum)
+    matchPendingPayment(payments, seenKeys, startedAt, expectedSum)
+        ?.let { paymentKey(it) }
+        ?.let { return it }
+    // Пока статус «обработка», ключ нельзя писать в seen: иначе после
+    // зачисления сопоставление уже не найдёт ту же запись.
+    return pendingHoldCandidate(payments, seenKeys, startedAt, expectedSum)
         ?.let { paymentKey(it) }
 }
+
+/** Кандидат заявки, который ещё не зачислен, но уже есть в истории. */
+internal fun pendingHoldCandidate(
+    payments: List<Payment>,
+    seenKeys: Set<String>,
+    startedAt: Long,
+    expectedSum: String? = null,
+): Payment? {
+    val calendar = cabinetCalendar()
+    calendar.timeInMillis = startedAt
+    val attemptDay = calendar.get(Calendar.YEAR) * 10_000 +
+        (calendar.get(Calendar.MONTH) + 1) * 100 +
+        calendar.get(Calendar.DAY_OF_MONTH)
+    val expectedAmount = parseMoney(expectedSum) ?: parseUserMoney(expectedSum)
+    val candidates = payments
+        .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
+        .distinctBy { it.first }
+        .filter { (key, payment) ->
+            val day = paymentDayNumber(payment)
+            key !in seenKeys && day != 0 && day >= attemptDay &&
+                !paymentIsRejected(payment.status)
+        }
+    val pool = if (expectedAmount == null) {
+        candidates
+    } else {
+        val exact = candidates.filter { (_, payment) ->
+            val amount = parseMoney(payment.amount) ?: parseUserMoney(payment.amount)
+            amount != null && kotlin.math.abs(amount - expectedAmount) < 0.005
+        }
+        when {
+            exact.isNotEmpty() -> exact
+            candidates.size == 1 -> candidates
+            else -> emptyList()
+        }
+    }
+    return pool.minWithOrNull(
+        compareBy<Pair<String, Payment>> { paymentDayNumber(it.second) }
+            .thenBy { it.second.paymentId?.trim()?.toLongOrNull() ?: Long.MAX_VALUE },
+    )?.second
+}
+
+internal fun pendingPaymentExpired(startedAt: Long, now: Long, ttlMs: Long = 72L * 60 * 60 * 1000): Boolean =
+    startedAt != 0L && now - startedAt >= ttlMs
 
 /** Слияние seen без ключа открытой заявки. */
 internal fun mergeSeenPaymentKeys(
@@ -320,4 +394,14 @@ internal fun paymentIsCredited(status: String?): Boolean {
     }
     // Закрываем заявку только по известным формулировкам кабинета.
     return listOf("принят", "выполнен", "зачисл", "провед", "оплачен").any { value.contains(it) }
+}
+
+/** Отказ кабинета: такую запись нельзя держать как кандидата заявки. */
+internal fun paymentIsRejected(status: String?): Boolean {
+    val value = status?.trim()?.lowercase().orEmpty()
+    if (value.isEmpty()) return false
+    return listOf(
+        "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен",
+        "возврат", "отказ",
+    ).any { value.contains(it) }
 }
