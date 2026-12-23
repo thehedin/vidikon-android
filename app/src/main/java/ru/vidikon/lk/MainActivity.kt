@@ -726,6 +726,9 @@ fun VidikonApp(
                 // с «Войти» мелькает на холодном старте до готовности сессии).
                 // Системный спиннер в этот момент скрыт (см. оверлей ниже).
                 state.autoLoggingIn || !state.profilesLoaded -> SplashView()
+                state.profilesUnreadable -> ProfileStorageRetryScreen(
+                    onRetry = { vm.retryUnreadableProfiles() },
+                )
                 else -> StartFlow(
                     vm = vm,
                     onLogin = { login, password ->
@@ -786,6 +789,19 @@ fun VidikonApp(
                     settings = securitySettings,
                     onUnlocked = { unlockApp() },
                     onWipe = wipeAllData,
+                    onRetry = {
+                        scope.launch {
+                            val loaded = withContext(Dispatchers.IO) { securityStore.settings() }
+                            securitySettings = loaded
+                            // Fail-closed: пока хранилище не читается, замок остаётся.
+                            appLocked = loaded.corrupted ||
+                                (loaded.enabled && !AppLockSession.unlocked)
+                            if (!loaded.corrupted && !loaded.enabled) {
+                                AppLockSession.unlocked = true
+                                appLocked = false
+                            }
+                        }
+                    },
                 )
             }
 
@@ -800,6 +816,31 @@ fun VidikonApp(
                 ProfileDamageDialog(vm = vm)
             }
             }
+        }
+    }
+}
+
+@Composable
+private fun ProfileStorageRetryScreen(onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "Не удалось прочитать сохранённых абонентов",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Зашифрованное хранилище временно недоступно. Данные не стёрты.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(onClick = onRetry) {
+            Text("Повторить")
         }
     }
 }
@@ -1528,7 +1569,7 @@ fun TariffConfirmContent(
         }
         Button(
             onClick = { onSubmit(date) },
-            enabled = date.isNotBlank() && !state.tariffChangeBusy,
+            enabled = tariffDateAllowed(date, minMillis) && !state.tariffChangeBusy,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Сменить")
@@ -1676,8 +1717,14 @@ private fun firstOfNextMonthUtcMillis(): Long {
     return next.timeInMillis
 }
 
+/** Ручной ввод даты смены тарифа не должен обходить нижнюю границу календаря. */
+internal fun tariffDateAllowed(date: String, minMillis: Long): Boolean {
+    val millis = ymdToUtcMillis(date) ?: return false
+    return millis >= minMillis
+}
+
 /** «ГГГГ-ММ-ДД» в UTC-миллисекундах шкалы DatePicker; null для некорректных дат. */
-private fun ymdToUtcMillis(value: String): Long? {
+internal fun ymdToUtcMillis(value: String): Long? {
     val parts = value.split("-")
     if (parts.size != 3) return null
     val (year, month, day) = parts.map { it.toIntOrNull() ?: return null }
@@ -1757,6 +1804,8 @@ fun HomeScreen(
         ),
     ) { mutableStateOf<HomeSubScreen?>(null) }
     var profilePanelOpen by rememberSaveable { mutableStateOf(false) }
+    var tariffConfirmVgid by rememberSaveable { mutableStateOf<String?>(null) }
+    var tariffConfirmTarid by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<Profile?>(null) }
     val state = vm.uiState
@@ -1814,6 +1863,11 @@ fun HomeScreen(
         if (state.token == null || state.pendingToken != null) return@LaunchedEffect
         handledTabVersion.intValue = tabRequestVersion
         tab = initialTab
+        // Уход с подэкрана по уведомлению должен закрыть формы так же, как «Назад».
+        vm.closePayment()
+        vm.closeTariffScreens()
+        vm.closeVoluntaryBlock()
+        vm.closeMarketScreens()
         subScreen = null
         profilePanelOpen = false
         // Запрос из уведомления применён: сбрасываем его, чтобы после выхода
@@ -1882,6 +1936,7 @@ fun HomeScreen(
             HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
             HomeSubScreen.TARIFF_LIST -> state.tariffListBusy
             HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeBusy
+            HomeSubScreen.HISTORY -> state.loading
             HomeSubScreen.MARKET_ALBUMS -> state.marketAlbumsBusy
             // У остальных подэкранов загружаемой формы нет.
             else -> return@LaunchedEffect
@@ -1892,6 +1947,8 @@ fun HomeScreen(
             HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
             HomeSubScreen.TARIFF_LIST -> state.tariffOptions.isNotEmpty()
             HomeSubScreen.TARIFF_CONFIRM -> state.tariffChangeInfo != null
+            HomeSubScreen.HISTORY -> state.payments.isNotEmpty() ||
+                state.promisedPayments.isNotEmpty()
             // После ошибки каталог не считается загруженным: экран покажет
             // «Повторить», а эффект больше не перезапустится сам.
             HomeSubScreen.MARKET_ALBUMS ->
@@ -1917,6 +1974,17 @@ fun HomeScreen(
             HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
             HomeSubScreen.TARIFF_LIST -> vm.openTariffList()
             HomeSubScreen.MARKET_ALBUMS -> vm.openMarketAlbums()
+            HomeSubScreen.HISTORY -> vm.loadAll()
+            HomeSubScreen.TARIFF_CONFIRM -> {
+                val vgid = tariffConfirmVgid
+                val tarid = tariffConfirmTarid
+                if (!vgid.isNullOrBlank() && !tarid.isNullOrBlank()) {
+                    vm.restoreTariffConfirm(vgid, tarid)
+                } else {
+                    vm.openTariffList()
+                    subScreen = HomeSubScreen.TARIFF_LIST
+                }
+            }
             else -> Unit
         }
     }
@@ -2251,7 +2319,10 @@ fun HomeScreen(
                             vm.openPromisedPayment()
                             subScreen = HomeSubScreen.PROMISED
                         },
-                        onHistory = { subScreen = HomeSubScreen.HISTORY },
+                        onHistory = {
+                            vm.loadAll()
+                            subScreen = HomeSubScreen.HISTORY
+                        },
                     )
                     HomeTab.Services -> ServicesContent(
                         accounts = state.accounts,
@@ -2272,6 +2343,7 @@ fun HomeScreen(
                     HomeTab.Notifications -> NotificationsContent(
                         vkPosts = state.vkPosts,
                         loaded = state.vkLoaded,
+                        message = state.vkMessage,
                         onOpenSettings = { subScreen = HomeSubScreen.NOTIFICATION_SETTINGS },
                     )
                     HomeTab.Support -> SupportContent(
@@ -2443,6 +2515,8 @@ fun HomeScreen(
                         state = state,
                         onSelect = { option ->
                             vm.selectTariff(option)
+                            tariffConfirmVgid = state.tariffVgid
+                            tariffConfirmTarid = option.tarid
                             subScreen = HomeSubScreen.TARIFF_CONFIRM
                         },
                         onRetry = { vm.openTariffList() },
@@ -2450,7 +2524,12 @@ fun HomeScreen(
                     HomeSubScreen.TARIFF_CONFIRM -> TariffConfirmContent(
                         state = state,
                         onSubmit = { date -> vm.submitTariffChange(date) },
-                        onCancel = { subScreen = null },
+                        onCancel = {
+                            vm.closeTariffScreens()
+                            tariffConfirmVgid = null
+                            tariffConfirmTarid = null
+                            subScreen = null
+                        },
                     )
                     HomeSubScreen.MARKET_ALBUMS -> MarketAlbumsContent(
                         state = state,
@@ -2953,11 +3032,12 @@ private fun BalancePagerContent(
 ) {
     val scope = rememberCoroutineScope()
     val initialPage = profiles.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+    val currentProfiles by rememberUpdatedState(profiles)
     val pagerState = rememberPagerState(
         initialPage = initialPage,
-        pageCount = { profiles.size },
+        // Лямбда читает актуальный список: иначе pageCount остаётся от первой композиции.
+        pageCount = { currentProfiles.size },
     )
-    val currentProfiles by rememberUpdatedState(profiles)
     val currentActiveId by rememberUpdatedState(activeId)
 
     // Активный профиль мог смениться из списка, уведомления или из-за ошибки
@@ -3462,7 +3542,11 @@ private fun DateField(
     OutlinedTextField(
         value = value,
         onValueChange = { text ->
-            if (text.length <= 10 && text.all { it.isDigit() || it == '-' }) onSelect(text)
+            if (text.length <= 10 && text.all { it.isDigit() || it == '-' }) {
+                // Незаконченный ввод пропускаем, готовую дату раньше минимума — нет.
+                val parsed = ymdToUtcMillis(text)
+                if (parsed == null || minMillis == null || parsed >= minMillis) onSelect(text)
+            }
         },
         label = { Text(label) },
         singleLine = true,
@@ -4174,6 +4258,7 @@ fun NotificationSettingsContent(
 fun NotificationsContent(
     vkPosts: List<ru.vidikon.lk.data.VkPost>,
     loaded: Boolean,
+    message: String? = null,
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -4192,12 +4277,17 @@ fun NotificationsContent(
         if (vkPosts.isEmpty()) {
             item {
                 Text(
-                    text = if (loaded) {
-                        "Новостей пока нет"
-                    } else {
-                        "Последние посты загружаются…"
+                    text = when {
+                        !message.isNullOrBlank() -> message
+                        loaded -> "Новостей пока нет"
+                        else -> "Последние посты загружаются…"
                     },
                     style = MaterialTheme.typography.bodySmall,
+                    color = if (!message.isNullOrBlank()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 )
             }
         } else {
