@@ -133,3 +133,4 @@ app/src/test/            unit-тесты и HTML-фикстуры
 ## Зависимости
 
 OkHttp, Gson, Jsoup, AndroidX Compose / Lifecycle / Work / Security.
+
