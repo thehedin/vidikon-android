@@ -737,11 +737,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * а если кабинет снова привёл на смену — повторно логинимся стоковым
      * паролем (как это делает сайт после закрытия страницы).
      */
-    fun skipPasswordChange(login: String, password: String) {
+    fun skipPasswordChange(login: String, password: String): Boolean {
         // Повторное нажатие до завершения обработки не должно уходить в другую
         // ветку: восстановление прежней сессии и новый вход одновременно
-        // работали бы с разными сессиями.
-        if (uiState.loading) return
+        // работали бы с разными сессиями. Busy не гасит deep-link.
+        if (uiState.loading) return false
         // При добавлении/переключении профиля отказ от смены пароля просто
         // возвращает в прежнюю сессию: она всё это время оставалась живой.
         if (sessionBackup != null) {
@@ -755,12 +755,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
                 restorePreviousSession()
             }
-            return
+            return true
         }
         if (login.isBlank() || password.isBlank()) {
             uiState = uiState.copy(message = "Нет сохранённых данных для входа")
-            return
+            return false
         }
+        // Отказ от смены пароля завершает deep-link: иначе после входа
+        // уведомление снова откроет того же абонента и снова потребует смену.
+        uiState = uiState.copy(notificationOpenPending = false)
         val epoch = sessionEpoch
         sessionScope.launch {
             uiState = uiState.copy(loading = true, message = null)
@@ -811,6 +814,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+        return true
     }
 
     fun openPasswordChange() {
@@ -2550,10 +2554,18 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      */
     private suspend fun restorePreviousSession() {
         val backup = sessionBackup ?: return
-        sessionBackup = null
         // Хранилище читаем и состояние применяем ДО перезапуска scope: сама
         // корутина принадлежит sessionScope и будет отменена перезапуском.
-        val saved = withContext(Dispatchers.IO) { profileStore.state() }
+        val saved = try {
+            withContext(Dispatchers.IO) { profileStore.state() }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            // Сбой чтения не отказ пользователя: deep-link оставляем ждать.
+            uiState = uiState.copy(loading = false)
+            return
+        }
+        sessionBackup = null
         repository.logout()
         repository = backup.repository
         uiState = backup.state.copy(
@@ -2566,6 +2578,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             message = "Вход в профиль отменён: требуется смена пароля",
             savedProfiles = saved.profiles,
             activeProfileId = saved.activeId,
+            // Отказ от смены пароля — окончательный отказ от deep-link.
+            notificationOpenPending = false,
         )
         restartSessionScope()
     }
