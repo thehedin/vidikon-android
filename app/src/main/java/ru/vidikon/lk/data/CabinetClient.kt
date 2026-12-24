@@ -119,6 +119,9 @@ class CabinetClient {
                     // путями (/ и /api) — разные cookie, их нельзя схлопывать.
                     fun key(cookie: Cookie): String =
                         "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                    // Cookie шлюза оплаты не смешиваем с кабинетом: jar общий,
+                    // а платёжный хост к сессии абонента не относится.
+                    if (!url.host.equals(BASE_HOST, ignoreCase = true)) return
                     // RFC 6265: ответ может ставить cookie только своему хосту
                     // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
                     val host = url.host.lowercase()
@@ -127,11 +130,13 @@ class CabinetClient {
                         host == domain || host.endsWith(".$domain")
                     }
                     if (accepted.isEmpty()) return
-                    val merged = cookieStore[url.host].orEmpty()
-                        .associateBy(::key)
-                        .toMutableMap()
-                    accepted.forEach { merged[key(it)] = it }
-                    cookieStore[url.host] = merged.values.toList()
+                    accepted.groupBy { it.domain.trimStart('.').lowercase() }.forEach { (domain, group) ->
+                        val merged = cookieStore[domain].orEmpty()
+                            .associateBy(::key)
+                            .toMutableMap()
+                        group.forEach { merged[key(it)] = it }
+                        cookieStore[domain] = merged.values.toList()
+                    }
                 }
             }
         }
@@ -148,10 +153,14 @@ class CabinetClient {
                     // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
                     // иначе хранилище растёт, а при скачке часов старое значение
                     // могло бы снова пройти фильтр expiresAt.
-                    val hosts = cookieStore.keys.toList()
-                    for (host in hosts) {
-                        val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
-                        if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+                    val domains = cookieStore.keys.toList()
+                    for (domain in domains) {
+                        val kept = cookieStore[domain].orEmpty().filter { it.expiresAt > now }
+                        if (kept.isEmpty()) cookieStore.remove(domain) else cookieStore[domain] = kept
+                    }
+                    // На платёжный шлюз cookie кабинета не отправляем.
+                    if (!url.host.equals(BASE_HOST, ignoreCase = true)) {
+                        return@synchronized emptyList()
                     }
                     cookieStore.values.flatten()
                         .filter { it.matches(url) && it.expiresAt > now }
@@ -243,6 +252,23 @@ class CabinetClient {
         // Поколение фиксируем до сети: параллельный clearSession() не должен
         // отдать наружу успех входа, чьи cookie уже стёр выход.
         var startedEpoch = sessionEpoch.current()
+        try {
+            return loginLockedBody(login, password, startedEpoch) { startedEpoch = it }
+        } catch (exception: CancellationException) {
+            // Отмена входа снимает cookie только своей эпохи: чужой logout
+            // уже поднял поколение и новую сессию трогать нельзя.
+            clearSessionCookies(startedEpoch)
+            throw exception
+        }
+    }
+
+    private suspend fun loginLockedBody(
+        login: String,
+        password: String,
+        initialEpoch: Int,
+        onEpoch: (Int) -> Unit,
+    ): LoginResult {
+        var startedEpoch = initialEpoch
         // Cookie старой сессии не стираем заранее: при сетевом сбое
         // reauthenticate должен оставить текущую сессию рабочей. Кэш
         // кабинета от прежней сессии недействителен в любом случае.
@@ -260,6 +286,7 @@ class CabinetClient {
             // уже со смешанными cookie. Своё поколение обновляем, иначе
             // вход принял бы собственный сброс за параллельный logout.
             startedEpoch = resetCookiesForFreshLogin()
+            onEpoch(startedEpoch)
             start = fetch("/")
             csrf = csrfFrom(start.html)
         }
@@ -547,20 +574,26 @@ class CabinetClient {
      * Пытается продолжить в кабинете со стоковым паролем, не меняя его.
      * Возвращает обычную сессию, если сайт больше не требует смены пароля.
      */
-    suspend fun continueWithCurrentPassword(): LoginResult = try {
-        // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
-        cachedDashboard = null
-        val dashboard = dashboard()
-        LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
-    } catch (exception: PasswordChangeRequiredException) {
-        LoginResult.Failure("Кабинет всё ещё требует смены пароля")
-    } catch (exception: SessionExpiredException) {
-        LoginResult.Failure("Сессия кабинета истекла")
-    } catch (exception: CancellationException) {
-        // Отмена корутины — не сбой кабинета: пробрасываем дальше.
-        throw exception
-    } catch (exception: Exception) {
-        LoginResult.Failure(exception.message ?: "Не удалось продолжить без смены пароля")
+    suspend fun continueWithCurrentPassword(): LoginResult = loginMutex.withLock {
+        val startedEpoch = sessionEpoch.current()
+        try {
+            // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
+            cachedDashboard = null
+            val dashboard = dashboard()
+            if (!continuePasswordEpochCurrent(startedEpoch, sessionEpoch.current())) {
+                return@withLock LoginResult.Failure("Сессия кабинета сброшена")
+            }
+            LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
+        } catch (exception: PasswordChangeRequiredException) {
+            LoginResult.Failure("Кабинет всё ещё требует смены пароля")
+        } catch (exception: SessionExpiredException) {
+            LoginResult.Failure("Сессия кабинета истекла")
+        } catch (exception: CancellationException) {
+            // Отмена корутины — не сбой кабинета: пробрасываем дальше.
+            throw exception
+        } catch (exception: Exception) {
+            LoginResult.Failure(exception.message ?: "Не удалось продолжить без смены пароля")
+        }
     }
 
     /** Меняет пароль из уже авторизованной сессии, не перелогиниваясь. */
@@ -926,13 +959,9 @@ internal fun parseTariffOptions(html: String): List<TariffOption> {
         for (row in doc.select("tr:has(a[href*=tariffChanging])")) {
             val link = row.selectFirst("a[href*=tariffChanging]") ?: continue
             val href = link.attr("href")
-            // Разбираем URL, а не сырую строку: кабинет может кодировать
-            // скобки иначе (%5B или [), и regex по «tarid%5D=» пропускал тариф.
-            val tarid = href.toHttpUrlOrNull()
-                ?.queryParameter("params[3][tarid]")
-                ?.takeIf { it.isNotBlank() }
-                ?: Regex("tarid%5D=(\\d+)").find(href)?.groupValues?.get(1)
-                ?: continue
+            // Относительный href кабинета («/api.php?...») не является абсолютным
+            // URL: сначала резолвим его от BASE_URL, иначе tarid терялся.
+            val tarid = tariffIdFromHref(href) ?: continue
             val cells = row.select("td")
             options.add(
                 TariffOption(
@@ -1233,6 +1262,11 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
 
     internal fun loginMutexLockedForTest(): Boolean = loginMutex.isLocked
 
+    /** Отмена входа чистит cookie только если эпоха ещё своя. */
+    internal fun clearCookiesAfterCancelledLoginForTest(startedEpoch: Int) {
+        clearSessionCookies(startedEpoch)
+    }
+
     /** Тот же путь, что у GET и неидемпотентного POST: отмена и NonCancellable. */
     internal suspend fun executeCallForTest(
         client: OkHttpClient,
@@ -1492,13 +1526,29 @@ private fun normalizeAlert(text: String): String =
         .trim()
         .replace(Regex("""\s+"""), " ")
 
-private fun errorText(html: String): String? {
+internal fun errorText(html: String): String? {
     val doc = Jsoup.parse(html)
     // .page-message не берём: это общий баннер, в нём бывает и успех.
     return listOf(".alert-error", ".error", ".errorSummary")
         .firstNotNullOfOrNull { selector ->
-            normalizeAlert(doc.selectFirst(selector)?.text().orEmpty()).takeIf { it.isNotEmpty() }
+            doc.select(selector)
+                .firstOrNull { node -> selector != ".error" || visibleError(node) }
+                ?.let { normalizeAlert(it.text()) }
+                ?.takeIf { it.isNotEmpty() }
         }
+}
+
+/** Скрытый .error в шаблоне кабинета не должен перекрывать живую ошибку. */
+internal fun visibleError(node: Element): Boolean {
+    var current: Element? = node
+    while (current != null) {
+        if (current.hasAttr("hidden")) return false
+        val style = current.attr("style").lowercase().replace(" ", "")
+        if (style.contains("display:none") || style.contains("visibility:hidden")) return false
+        if (current.hasClass("hidden") || current.hasClass("hide")) return false
+        current = current.parent()
+    }
+    return true
 }
 
 /** Страница с кодом 200, но с текстом ошибки вместо данных. */
@@ -1870,13 +1920,35 @@ internal fun parseAccountMeta(html: String): AccountMeta {
  * Возврат к списку учёток step=1 и явное «тариф не изменён» успехом не считаются.
  */
 internal fun tariffChangeSucceeded(html: String, url: String): Boolean {
-    val client = CabinetClient()
     if (html.contains("changeTarBtn")) return false
-    if (client.parseTariffChangeInfo(html) != null) return false
+    // Страница подтверждения step=3 — ещё не успех: не создаём клиент ради разбора.
+    if (tariffChangeConfirmPage(html)) return false
     if (errorText(html) != null) return false
     if (tariffChangeFailureText(html) != null && !tariffChangeSuccessText(html)) return false
     if (looksLikeLogin(Page(html, url))) return false
+    // Успех только по положительному маркеру, без эвристики «вернулись к списку».
     return tariffChangeSuccessText(html)
+}
+
+/** step=3: форма подтверждения с vgid и tarid, без маркера успеха. */
+private fun tariffChangeConfirmPage(html: String): Boolean {
+    val doc = Jsoup.parse(html)
+    val vgid = doc.selectFirst("#params_2_vgid")?.attr("value")?.trim().orEmpty()
+    val tarid = doc.selectFirst("#params_3_tarid")?.attr("value")?.trim().orEmpty()
+    return vgid.isNotEmpty() && tarid.isNotEmpty()
+}
+
+/** Продолжение без смены пароля публикуем только в той же эпохе сессии. */
+internal fun continuePasswordEpochCurrent(started: Int, current: Int): Boolean = started == current
+
+/** tarid из абсолютного или относительного href смены тарифа. */
+internal fun tariffIdFromHref(href: String): String? {
+    val resolved = href.toHttpUrlOrNull() ?: BASE_URL.toHttpUrl().resolve(href)
+    resolved?.queryParameter("params[3][tarid]")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { return it }
+    return Regex("tarid%5D=(\\d+)").find(href)?.groupValues?.get(1)
+        ?: Regex("""tarid]=(\d+)""").find(href)?.groupValues?.get(1)
 }
 
 internal fun tariffChangeFailureText(html: String): String? {

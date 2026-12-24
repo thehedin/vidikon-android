@@ -140,6 +140,80 @@ class CabinetSessionGuardsTest {
     }
 
     @Test
+    fun continueWithCurrentPasswordWaitsForLoginMutex() = runBlocking {
+        val client = CabinetClient()
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val holder = launch {
+            client.holdLoginMutexForTest {
+                held.complete(Unit)
+                release.await()
+            }
+        }
+        held.await()
+        assertTrue(client.loginMutexLockedForTest())
+
+        val continued = async { client.continueWithCurrentPassword() }
+        delay(150)
+        // Пока mutex держит другой вход, продолжение без смены пароля не стартует.
+        assertFalse(continued.isCompleted)
+
+        continued.cancel()
+        release.complete(Unit)
+        holder.join()
+        continued.join()
+        assertFalse(client.loginMutexLockedForTest())
+    }
+
+    @Test
+    fun continueWithCurrentPasswordRequiresSameEpoch() {
+        assertTrue(continuePasswordEpochCurrent(started = 3, current = 3))
+        assertFalse(continuePasswordEpochCurrent(started = 3, current = 4))
+    }
+
+    @Test
+    fun cancelledLoginClearsCookiesOfItsOwnEpoch() {
+        val client = CabinetClient()
+        val url = "https://cabinet.vidikon.tv/".toHttpUrl()
+        val started = client.sessionEpochForTest()
+        client.bindRequestEpochForTest(started)
+        client.cookieJarForTest().saveFromResponse(
+            url,
+            listOf(
+                Cookie.Builder()
+                    .name("sid")
+                    .value("login-epoch")
+                    .domain("cabinet.vidikon.tv")
+                    .path("/")
+                    .build(),
+            ),
+        )
+        client.unbindRequestEpochForTest()
+        assertEquals(1, client.cookieCountForTest())
+
+        client.clearCookiesAfterCancelledLoginForTest(started)
+        assertEquals(0, client.cookieCountForTest())
+
+        val fresh = client.resetCookiesForFreshLoginForTest()
+        client.bindRequestEpochForTest(fresh)
+        client.cookieJarForTest().saveFromResponse(
+            url,
+            listOf(
+                Cookie.Builder()
+                    .name("sid")
+                    .value("newer-session")
+                    .domain("cabinet.vidikon.tv")
+                    .path("/")
+                    .build(),
+            ),
+        )
+        client.unbindRequestEpochForTest()
+        client.clearCookiesAfterCancelledLoginForTest(started)
+        assertEquals(1, client.cookieCountForTest())
+        assertEquals("newer-session", client.cookieJarForTest().loadForRequest(url).single().value)
+    }
+
+    @Test
     fun changePasswordWaitsForLoginMutex() = runBlocking {
         val client = CabinetClient()
         val held = CompletableDeferred<Unit>()

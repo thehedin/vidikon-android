@@ -45,11 +45,20 @@ class MarketClient(
         .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
         .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-        // https→http редирект не выполняем: данные не должны уйти открытым текстом.
+        .retryOnConnectionFailure(false)
+        // Редирект не выполняем сами: каталог ходит только на известные https-хосты VK.
+        .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor { chain ->
             ru.vidikon.lk.demo.DemoMode.intercept(chain.request())
                 ?: chain.proceed(chain.request())
+        }
+        .addInterceptor { chain ->
+            val url = chain.request().url
+            if (!marketRequestAllowed(url.scheme, url.host)) {
+                throw MarketException("Каталог услуг открыт по небезопасному адресу")
+            }
+            chain.proceed(chain.request())
         }
         .build(),
 ) {
@@ -278,6 +287,11 @@ class MarketClient(
         root.isJsonObject && root.asJsonObject.has("error")
     }.getOrDefault(false)
 }
+
+/** Каталог ходит только на https vk.ru и web.api.vk.ru. */
+internal fun marketRequestAllowed(scheme: String, host: String): Boolean =
+    scheme.equals("https", ignoreCase = true) &&
+        (host.equals("vk.ru", ignoreCase = true) || host.equals("web.api.vk.ru", ignoreCase = true))
 
 // --- Хелперы разбора JSON (небросающие, как в остальном проекте) ---
 

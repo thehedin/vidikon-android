@@ -191,14 +191,18 @@ class NotificationStateStore(
      * Однократно на процесс: параллельные store разных абонентов иначе
      * утащили бы легаси-состояние каждый к себе.
      */
+    @SuppressLint("UseKtx", "ApplySharedPref") // commit: флаг миграции только после записи на диск
     @Suppress("UNCHECKED_CAST") // строковые наборы записываются тем же типом, что прочитаны
     private fun migrateLegacyState() {
         val id = profileId ?: return
         synchronized(migrationLock) {
             if (migrationDone) return
-            migrationDone = true
-            val plan = legacyMigrationPlan(prefs.all, id, LEGACY_GLOBAL_KEYS) ?: return
-            prefs.edit {
+            val plan = legacyMigrationPlan(prefs.all, id, LEGACY_GLOBAL_KEYS)
+            if (plan == null) {
+                migrationDone = true
+                return
+            }
+            val committed = prefs.edit().apply {
                 plan.writes.forEach { (key, value) ->
                     when (value) {
                         is String -> putString(key, value)
@@ -210,6 +214,10 @@ class NotificationStateStore(
                     }
                 }
                 plan.removals.forEach { remove(it) }
+            }.commit()
+            // Пока commit не удался, следующий store повторит перенос.
+            if (notificationMigrationDoneAfterCommit(committed)) {
+                migrationDone = true
             }
         }
     }
@@ -315,3 +323,6 @@ internal fun legacyMigrationPlan(
     if (writes.isEmpty() && removals.isEmpty()) return null
     return LegacyMigrationPlan(writes, removals)
 }
+
+/** Миграцию считаем завершённой только после успешного commit. */
+internal fun notificationMigrationDoneAfterCommit(committed: Boolean): Boolean = committed

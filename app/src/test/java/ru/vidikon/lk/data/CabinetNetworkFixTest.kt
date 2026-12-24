@@ -53,6 +53,34 @@ class CabinetNetworkFixTest {
     }
 
     @Test
+    fun cookiesStayScopedByDomainAndSkipPaymentGateway() {
+        val client = CabinetClient()
+        val cabinet = "https://cabinet.vidikon.tv/".toHttpUrl()
+        val gateway = "https://pay.example/checkout".toHttpUrl()
+        val cabinetCookie = Cookie.Builder()
+            .name("sid")
+            .value("cabinet-session")
+            .domain("cabinet.vidikon.tv")
+            .path("/")
+            .build()
+        val gatewayCookie = Cookie.Builder()
+            .name("pay")
+            .value("gateway-session")
+            .domain("pay.example")
+            .path("/")
+            .build()
+        val started = client.sessionEpochForTest()
+        client.bindRequestEpochForTest(started)
+        client.cookieJarForTest().saveFromResponse(cabinet, listOf(cabinetCookie))
+        client.cookieJarForTest().saveFromResponse(gateway, listOf(gatewayCookie))
+        client.unbindRequestEpochForTest()
+
+        assertEquals(1, client.cookieCountForTest())
+        assertEquals("cabinet-session", client.cookieJarForTest().loadForRequest(cabinet).single().value)
+        assertTrue(client.cookieJarForTest().loadForRequest(gateway).isEmpty())
+    }
+
+    @Test
     fun passwordChangeUnauthorizedIsNotMappedToWrongCredentials() {
         val client = CabinetClient()
         val html = TestFixtures.read("section_password.html")
@@ -133,5 +161,22 @@ class CabinetNetworkFixTest {
                 step1Url,
             ),
         )
+        val confirm = TestFixtures.read("tariff_step3.html")
+        assertFalse(
+            tariffChangeSucceeded(
+                confirm,
+                "https://cabinet.vidikon.tv/api.php?r=internet/tariffChanging&step=3",
+            ),
+        )
+    }
+
+    @Test
+    fun hiddenErrorBlockIsIgnored() {
+        val html = """
+            <div class="error" style="display:none">Старая скрытая ошибка</div>
+            <div class="error">Недостаточно средств</div>
+        """.trimIndent()
+        assertEquals("Недостаточно средств", errorText(html))
+        assertNull(errorText("""<div class="error" hidden>Скрыто</div>"""))
     }
 }

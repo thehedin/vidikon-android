@@ -49,6 +49,14 @@ internal fun cabinetMonthRange(calendar: Calendar = cabinetCalendar()): Pair<Str
     return monthStartIso to todayIso
 }
 
+/** Ключ месяца кабинета из того же календаря, что и выборка платежей. */
+internal fun cabinetMonthKey(calendar: Calendar): String = String.format(
+    Locale.ROOT,
+    "%04d-%02d",
+    calendar.get(Calendar.YEAR),
+    calendar.get(Calendar.MONTH) + 1,
+)
+
 /**
  * Раз в час входит в кабинет сохранёнными данными и сравнивает
  * новости/баланс/платежи с последним увиденным состоянием.
@@ -218,9 +226,10 @@ class VidikonSyncWorker(
                         null
                     }
                     // Даты считаем после сети: запрос мог пересечь полночь
-                    // или границу месяца, и выборка «текущего месяца» иначе
-                    // относилась бы уже к другому календарю, чем checkBalance.
-                    val monthRange = cabinetMonthRange()
+                    // или границу месяца. Один календарь на выборку платежей
+                    // и monthKey, иначе они могли разъехаться.
+                    val monthCalendar = cabinetCalendar()
+                    val monthRange = cabinetMonthRange(monthCalendar)
                     val monthPayments = if (runBalance) {
                         attemptOrNull { repository.payments(monthRange.first, monthRange.second) }?.items
                     } else {
@@ -252,6 +261,7 @@ class VidikonSyncWorker(
                                         profileId = profileId,
                                         contract = contract,
                                         address = address,
+                                        calendar = monthCalendar,
                                     )
                                     state.lastBalanceCheckAt = System.currentTimeMillis()
                                 }
@@ -417,18 +427,13 @@ class VidikonSyncWorker(
         profileId: String,
         contract: String?,
         address: String?,
+        calendar: Calendar,
     ) {
         val balanceValue = parseMoney(dashboard.balance.balance) ?: return
         // Если список услуг не загрузился (сбой дополнительного запроса кабинета),
         // не считаем, что баланс в порядке, и не ставим паузу до следующего месяца.
         if (dashboard.accounts.isEmpty()) return
-        val calendar = cabinetCalendar()
-        val monthKey = String.format(
-            Locale.ROOT,
-            "%04d-%02d",
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH) + 1,
-        )
+        val monthKey = cabinetMonthKey(calendar)
         var unparsedRent = false
         val rents = dashboard.accounts.mapNotNull { account ->
             val raw = account.rent
@@ -596,45 +601,6 @@ class VidikonSyncWorker(
         } else {
             "Поступил новый платёж"
         }
-    }
-
-    private fun wasChargedThisMonth(
-        payments: List<Payment>,
-        rent: Double,
-        calendar: Calendar,
-        used: MutableSet<Int> = mutableSetOf(),
-    ): Boolean {
-        val month = calendar.get(Calendar.MONTH) + 1
-        val year = calendar.get(Calendar.YEAR)
-        payments.forEachIndexed { index, payment ->
-            if (index in used) return@forEachIndexed
-            val date = parseCabinetDate(payment.date) ?: return@forEachIndexed
-            if (date.first != 1 || date.second != month || normalizeYear(date.third) != year) {
-                return@forEachIndexed
-            }
-            // Пополнение 1-го числа не должно считаться списанием и глушить
-            // предупреждение о балансе на весь месяц.
-            val status = payment.status.orEmpty().lowercase()
-            if (listOf("зачисл", "поступ", "пополн", "возврат").any { status.contains(it) }) {
-                return@forEachIndexed
-            }
-            // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
-            // чем молчать месяц.
-            val amount = parseMoney(payment.amount) ?: return@forEachIndexed
-            // Статуса недостаточно: пополнение «Принят» на ту же сумму
-            // не должно закрывать абонплату.
-            val looksLikeCharge = amount < 0 ||
-                status.contains("списан") ||
-                payment.method.orEmpty().lowercase().contains("списан")
-            if (!looksLikeCharge) return@forEachIndexed
-            // Близкая к абонплате сумма, а не «любая не меньше»: иначе один
-            // платёж 900 закрывал бы две услуги по 500.
-            if (kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)) {
-                used += index
-                return true
-            }
-        }
-        return false
     }
 
     private fun pluralNewPayments(count: Int): String {
