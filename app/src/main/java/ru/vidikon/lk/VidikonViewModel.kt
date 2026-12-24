@@ -3383,6 +3383,3 @@ private const val PAYMENT_POLL_INTERVAL_MS = 10_000L
  * зря дёргал бы кабинет.
  */
 private const val PAYMENT_POLL_MAX_MS = 30L * 60 * 1000
-
-/** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
-private const val PAYMENT_PENDING_TTL_MS = 72L * 60 * 60 * 1000
