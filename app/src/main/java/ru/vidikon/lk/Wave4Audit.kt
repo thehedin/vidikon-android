@@ -37,6 +37,13 @@ internal fun shouldApplyNonCancellableResult(
     wipeActive: Boolean,
 ): Boolean = epochCurrent && !wipeActive
 
+/** Запись профиля после входа допустима только в той же эпохе и без wipe. */
+internal fun shouldWriteProfileAfterLogin(
+    expectedEpoch: Int,
+    currentEpoch: Int,
+    wipeActive: Boolean,
+): Boolean = expectedEpoch == currentEpoch && !wipeActive
+
 /** Заявку гасим только когда зачисление уже можно показать в текущей сессии. */
 internal fun shouldClearPendingAfterCredit(
     epochCurrent: Boolean,
