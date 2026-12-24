@@ -366,7 +366,12 @@ class MainActivity : FragmentActivity() {
                     // «Баланс» — там же откроется итоговый экран.
                     // Если deep-link ещё ждёт, запрошенную вкладку не затираем.
                     onPaymentClosedToBalance = {
-                        if (shouldResetRequestedTabOnPaymentClose(vm.uiState.notificationOpenPending)) {
+                        if (shouldResetRequestedTabOnPaymentClose(
+                                notificationOpenPending = vm.uiState.notificationOpenPending,
+                                deepLinkTabApplied = requestedTab.value != HomeTab.Balance &&
+                                    !deepLinkConsumed,
+                            )
+                        ) {
                             requestedTab.value = HomeTab.Balance
                             requestedTabVersion.intValue += 1
                         }
@@ -636,13 +641,20 @@ fun VidikonApp(
         state.activeProfileId,
         state.paymentBusy,
         state.paymentGatewayUrl,
+        state.paymentResult,
+        state.paymentResultPending,
     ) {
         val id = requestedProfileId ?: run {
             profileSwitchAccepted = false
             return@LaunchedEffect
         }
         if (appLocked) return@LaunchedEffect
-        if (shouldDeferNotificationNavigation(state.paymentBusy, state.paymentGatewayUrl != null)) {
+        if (shouldDeferNotificationNavigation(
+                state.paymentBusy,
+                state.paymentGatewayUrl != null,
+                state.paymentResult != null || state.paymentResultPending,
+            )
+        ) {
             return@LaunchedEffect
         }
         if (state.pendingToken != null) return@LaunchedEffect
@@ -827,8 +839,11 @@ fun VidikonApp(
                 PaymentResultScreen(
                     result = result,
                     onClose = {
+                        val pendingDeepLink = vm.uiState.notificationOpenPending
                         vm.dismissPaymentResult()
-                        if (paymentResultCloseSwitchesToBalance()) {
+                        if (paymentResultCloseSwitchesToBalance() &&
+                            shouldResetRequestedTabOnPaymentClose(pendingDeepLink)
+                        ) {
                             onPaymentClosedToBalance()
                         }
                     },

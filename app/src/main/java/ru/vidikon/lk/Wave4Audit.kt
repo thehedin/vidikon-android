@@ -17,7 +17,8 @@ internal fun shouldDeferNotificationNavigation(
  */
 internal fun shouldResetRequestedTabOnPaymentClose(
     notificationOpenPending: Boolean,
-): Boolean = !notificationOpenPending
+    deepLinkTabApplied: Boolean = false,
+): Boolean = !notificationOpenPending && !deepLinkTabApplied
 
 internal fun tariffSubmitEnabled(
     dateAllowed: Boolean,

@@ -21,6 +21,13 @@ class Wave4AuditTest {
                 paymentResultOpen = true,
             ),
         )
+        assertTrue(
+            shouldDeferNotificationNavigation(
+                paymentBusy = false,
+                paymentGatewayOpen = false,
+                paymentResultOpen = true,
+            ),
+        )
         assertFalse(shouldDeferNotificationNavigation(paymentBusy = false, paymentGatewayOpen = false))
     }
 
@@ -29,6 +36,12 @@ class Wave4AuditTest {
         // Пока deep-link ждёт, закрытие окна оплаты не должно вернуть «Баланс».
         assertFalse(shouldResetRequestedTabOnPaymentClose(notificationOpenPending = true))
         assertTrue(shouldResetRequestedTabOnPaymentClose(notificationOpenPending = false))
+        assertFalse(
+            shouldResetRequestedTabOnPaymentClose(
+                notificationOpenPending = false,
+                deepLinkTabApplied = true,
+            ),
+        )
     }
 
     @Test
