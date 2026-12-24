@@ -135,4 +135,10 @@ class NotificationStateMigrationTest {
         assertFalse(plan.writes.containsKey("seen_payments@other"))
         assertFalse(plan.removals.contains("seen_payments@other"))
     }
+
+    @Test
+    fun `migration flag waits for a successful commit`() {
+        assertTrue(notificationMigrationDoneAfterCommit(committed = true))
+        assertFalse(notificationMigrationDoneAfterCommit(committed = false))
+    }
 }
