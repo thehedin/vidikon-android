@@ -59,6 +59,12 @@ class SecurityStore(context: Context) {
         }
 
     fun settings(): SecuritySettings = synchronized(accessLock) {
+        // Demo не включает PIN и не читает чужое хранилище защиты.
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) {
+            val demo = SecuritySettings()
+            cachedSettings = demo
+            return demo
+        }
         // Файлы защиты удалены при сбросе, но созданный экземпляр хранилища
         // ещё в памяти — до перезапуска считаем защиту снятой.
         val store = prefs ?: return SecuritySettings(corrupted = true)
