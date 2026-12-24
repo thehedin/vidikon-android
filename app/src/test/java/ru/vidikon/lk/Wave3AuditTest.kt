@@ -33,6 +33,10 @@ class Wave3AuditTest {
         )
         assertFalse(rentsWereCharged(payments, listOf(500.0, 500.0), calendar))
         assertTrue(rentsWereCharged(payments, listOf(500.0), calendar))
+        val topUp = listOf(
+            Payment(date = "01.12.2026", amount = "500,00", status = "Принят", paymentId = "2"),
+        )
+        assertFalse(rentsWereCharged(topUp, listOf(500.0), calendar))
     }
 
     @Test

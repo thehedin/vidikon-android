@@ -79,6 +79,9 @@ internal class ProfileVault(
         val raw = blobs.get(KEY_STATE) ?: return null
         val decoded = ProfileCodec.decodeDetailed(raw)
         if (!decoded.damaged) return decoded.state
+        // Ноль уцелевших — не пустой валидный список: иначе повреждённый
+        // main затирается, и восстановление выглядит как первый запуск.
+        if (decoded.state.profiles.isEmpty()) return null
         if (!preserveRescue(raw)) return null
         if (!writeReplacing(decoded.state, previousRaw = raw)) return null
         return decoded.state
