@@ -74,6 +74,10 @@ class CaptchaTokenProvider(context: Context) {
 
     /** Токен (action «Form»); null — страница или капча недоступны. */
     suspend fun token(): String? = mutex.withLock {
+        // Demo не открывает vidikon.tv даже ради скрытой капчи.
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) {
+            return ru.vidikon.lk.demo.DemoMode.captchaToken()
+        }
         withContext(Dispatchers.Main) {
             val view = ensureWebView()
             // Сначала страница (у неё свой дедлайн), затем выпуск токена:
