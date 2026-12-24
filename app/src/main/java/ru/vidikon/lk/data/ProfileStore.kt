@@ -190,6 +190,9 @@ class ProfileStore(context: Context) {
     fun resetDamaged(): ProfileInspection? = synchronized(accessLock) {
         val vault = vaultOrNull() ?: return null
         if (!vault.resetDamaged()) return null
+        // После сброса переоткрываем хранилище: старый экземпляр мог
+        // остаться от повреждённого файла.
+        prefsCache.invalidate()
         inspectLocked().also { if (it.readable) lastKnown = it.state }
     }
 
@@ -206,6 +209,7 @@ class ProfileStore(context: Context) {
         if (store != null) {
             val cleared = runCatching { store.edit().clear().commit() }.getOrDefault(false)
             if (cleared) {
+                prefsCache.invalidate()
                 lastKnown = ProfileState()
                 return true
             }

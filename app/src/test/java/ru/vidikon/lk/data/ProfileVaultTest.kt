@@ -169,6 +169,23 @@ class ProfileVaultTest {
     }
 
     @Test
+    fun `continue without damaged refuses an empty survivor list`() {
+        val blobs = MemoryBlobs()
+        val vault = ProfileVault(blobs)
+        val damaged = """
+            {"version":2,"activeId":"gone","profiles":[
+              "not-a-profile",
+              {"id":"","login":"","password":""}
+            ]}
+        """.trimIndent()
+        blobs.values[ProfileVault.KEY_STATE] = damaged
+
+        assertNull(vault.continueWithoutDamaged())
+        assertEquals(damaged, blobs.values[ProfileVault.KEY_STATE])
+        assertTrue(vault.inspect().damaged)
+    }
+
+    @Test
     fun `rollback skips a damaged backup and keeps the first rescue`() {
         val blobs = MemoryBlobs()
         val vault = ProfileVault(blobs)

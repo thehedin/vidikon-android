@@ -236,6 +236,9 @@ class SecurityStore(context: Context) {
         if (store != null) {
             val cleared = runCatching { store.edit().clear().commit() }.getOrDefault(false)
             if (cleared) {
+                // Переоткрываем хранилище: после clear старый экземпляр
+                // не должен отдавать уже стёртые ключи из памяти.
+                prefsCache.invalidate()
                 cachedSettings = SecuritySettings()
                 return true
             }

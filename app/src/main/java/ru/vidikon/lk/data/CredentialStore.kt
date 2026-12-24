@@ -92,6 +92,7 @@ class CredentialStore(context: Context) {
             false
         }
         if (cleared) {
+            prefsCache.invalidate()
             true
         } else {
             // Хранилище через API не очистить: файл мог остаться на диске

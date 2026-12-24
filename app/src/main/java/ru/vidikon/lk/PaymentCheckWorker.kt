@@ -87,6 +87,17 @@ class PaymentCheckWorker(
                 }
                 continue
             }
+            // Абонента могли удалить после чтения списка профилей.
+            if (profileId != LEGACY_PROFILE_ID &&
+                profileStore.state().profiles.none { it.id == profileId }
+            ) {
+                continue
+            }
+            if (profileId == LEGACY_PROFILE_ID &&
+                CredentialStore(applicationContext).load() == null
+            ) {
+                continue
+            }
             val repository = VidikonRepository()
             try {
                 when (repository.login(credentials.first, credentials.second)) {
@@ -373,7 +384,11 @@ internal fun mergeSeenPaymentKeys(
     holdKey: String?,
     limit: Int = 500,
 ): Set<String> {
-    val merged = (known + seen.sorted()).distinct().take(limit).toSet()
+    // Сначала свежие known: иначе sorted().take(limit) выкидывает новый ключ
+    // и следующий запуск снова показывает уже уведомлённый платёж.
+    val fresh = known.distinct()
+    val rest = seen.filter { it !in fresh }.sorted()
+    val merged = (fresh + rest).take(limit).toSet()
     return if (holdKey != null) merged - holdKey else merged
 }
 
