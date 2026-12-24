@@ -153,7 +153,7 @@ fun Modifier.pressScale(
         ),
         label = "pressScale",
     )
-    return Modifier.graphicsLayer {
+    return this.graphicsLayer {
         scaleX = scale
         scaleY = scale
     }
