@@ -926,13 +926,9 @@ internal fun parseTariffOptions(html: String): List<TariffOption> {
         for (row in doc.select("tr:has(a[href*=tariffChanging])")) {
             val link = row.selectFirst("a[href*=tariffChanging]") ?: continue
             val href = link.attr("href")
-            // Разбираем URL, а не сырую строку: кабинет может кодировать
-            // скобки иначе (%5B или [), и regex по «tarid%5D=» пропускал тариф.
-            val tarid = href.toHttpUrlOrNull()
-                ?.queryParameter("params[3][tarid]")
-                ?.takeIf { it.isNotBlank() }
-                ?: Regex("tarid%5D=(\\d+)").find(href)?.groupValues?.get(1)
-                ?: continue
+            // Относительный href кабинета («/api.php?...») не является абсолютным
+            // URL: сначала резолвим его от BASE_URL, иначе tarid терялся.
+            val tarid = tariffIdFromHref(href) ?: continue
             val cells = row.select("td")
             options.add(
                 TariffOption(
@@ -1870,13 +1866,32 @@ internal fun parseAccountMeta(html: String): AccountMeta {
  * Возврат к списку учёток step=1 и явное «тариф не изменён» успехом не считаются.
  */
 internal fun tariffChangeSucceeded(html: String, url: String): Boolean {
-    val client = CabinetClient()
     if (html.contains("changeTarBtn")) return false
-    if (client.parseTariffChangeInfo(html) != null) return false
+    // Страница подтверждения step=3 — ещё не успех: не создаём клиент ради разбора.
+    if (tariffChangeConfirmPage(html)) return false
     if (errorText(html) != null) return false
     if (tariffChangeFailureText(html) != null && !tariffChangeSuccessText(html)) return false
     if (looksLikeLogin(Page(html, url))) return false
+    // Успех только по положительному маркеру, без эвристики «вернулись к списку».
     return tariffChangeSuccessText(html)
+}
+
+/** step=3: форма подтверждения с vgid и tarid, без маркера успеха. */
+private fun tariffChangeConfirmPage(html: String): Boolean {
+    val doc = Jsoup.parse(html)
+    val vgid = doc.selectFirst("#params_2_vgid")?.attr("value")?.trim().orEmpty()
+    val tarid = doc.selectFirst("#params_3_tarid")?.attr("value")?.trim().orEmpty()
+    return vgid.isNotEmpty() && tarid.isNotEmpty()
+}
+
+/** tarid из абсолютного или относительного href смены тарифа. */
+internal fun tariffIdFromHref(href: String): String? {
+    val resolved = href.toHttpUrlOrNull() ?: BASE_URL.toHttpUrl().resolve(href)
+    resolved?.queryParameter("params[3][tarid]")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { return it }
+    return Regex("tarid%5D=(\\d+)").find(href)?.groupValues?.get(1)
+        ?: Regex("""tarid]=(\d+)""").find(href)?.groupValues?.get(1)
 }
 
 internal fun tariffChangeFailureText(html: String): String? {

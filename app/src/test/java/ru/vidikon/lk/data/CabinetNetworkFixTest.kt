@@ -133,5 +133,12 @@ class CabinetNetworkFixTest {
                 step1Url,
             ),
         )
+        val confirm = TestFixtures.read("tariff_step3.html")
+        assertFalse(
+            tariffChangeSucceeded(
+                confirm,
+                "https://cabinet.vidikon.tv/api.php?r=internet/tariffChanging&step=3",
+            ),
+        )
     }
 }
