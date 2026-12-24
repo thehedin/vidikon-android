@@ -24,9 +24,39 @@ internal fun deletePreferenceFiles(appContext: Context, fileName: String): Boole
  * Одного `edit().clear()` мало: живой EncryptedSharedPreferences может
  * вернуть старые значения из памяти.
  */
-internal fun deleteSharedPreferenceStore(appContext: Context, fileName: String): Boolean {
-    appContext.deleteSharedPreferences(fileName)
-    return deletePreferenceFiles(appContext, fileName)
+internal fun deleteSharedPreferenceStore(appContext: Context, fileName: String): Boolean =
+    deleteSharedPreferenceStore(
+        deleteNamedStore = { appContext.deleteSharedPreferences(fileName) },
+        deleteLeftoverFiles = { deletePreferenceFiles(appContext, fileName) },
+    )
+
+/**
+ * [Context.deleteSharedPreferences] может бросить исключение. Добивка `.bak`
+ * всё равно нужна: иначе при следующем запуске Android восстановит файл.
+ */
+internal fun deleteSharedPreferenceStore(
+    deleteNamedStore: () -> Unit,
+    deleteLeftoverFiles: () -> Boolean,
+): Boolean {
+    runCatching(deleteNamedStore)
+    return deleteLeftoverFiles()
+}
+
+/**
+ * После попытки удаления живой экземпляр и поколение сбрасываются всегда:
+ * даже при частичном сбое EncryptedSharedPreferences не должен отдать
+ * старый PIN или профили из памяти.
+ */
+internal fun resetLiveStoreAfterDelete(
+    deleteSucceeded: Boolean,
+    invalidateCache: () -> Unit,
+    bumpGeneration: () -> Unit,
+    resetMemory: () -> Unit,
+): Boolean {
+    invalidateCache()
+    bumpGeneration()
+    resetMemory()
+    return deleteSucceeded
 }
 
 internal fun deletePreferenceFiles(directory: File, fileName: String): Boolean {

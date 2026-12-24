@@ -706,10 +706,17 @@ fun VidikonApp(
                     onSkip = {
                         // При ручном входе пароль ещё не сохранён, но он есть
                         // в состоянии сессии — берём его оттуда.
-                        vm.skipPasswordChange(
-                            vm.uiState.sessionLogin.orEmpty(),
-                            vm.uiState.sessionPassword.orEmpty(),
-                        )
+                        // Busy и пустые данные не отказ: deep-link не гасим.
+                        if (vm.skipPasswordChange(
+                                vm.uiState.sessionLogin.orEmpty(),
+                                vm.uiState.sessionPassword.orEmpty(),
+                            )
+                        ) {
+                            // Отказ от смены пароля завершает запрос из уведомления:
+                            // иначе после возврата сессии снова переключим абонента.
+                            onProfileRequestHandled()
+                            onTabRequestConsumed()
+                        }
                     },
                 )
                 state.token != null -> if (state.greetingActive && state.pendingToken == null) {
@@ -1920,7 +1927,14 @@ fun HomeScreen(
         // применяем вкладку сразу после подтверждения сессии.
         val versionChanged = handledTabVersion.intValue != tabRequestVersion
         val pendingOpen = state.notificationOpenPending
-        if (!versionChanged && !pendingOpen) return@LaunchedEffect
+        if (!pendingOpen) {
+            // Отказ от смены пароля снимает pending: запрошенную вкладку
+            // больше не применяем, даже если версия запроса ещё не отмечена.
+            if (versionChanged) handledTabVersion.intValue = tabRequestVersion
+            return@LaunchedEffect
+        }
+        // pendingOpen: холодный старт применяет вкладку, даже если версия
+        // уже совпала с handledTabVersion.
         // Из уведомления вкладку запросили до подтверждения сессии. Ждём токен,
         // иначе автологин/смена пароля перезаписали бы deep-link на «Баланс».
         if (state.token == null || state.pendingToken != null) return@LaunchedEffect

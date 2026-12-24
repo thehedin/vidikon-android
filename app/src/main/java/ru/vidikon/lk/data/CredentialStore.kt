@@ -82,11 +82,22 @@ class CredentialStore(context: Context) {
     fun clear(): Boolean = synchronized(accessLock) {
         // Удаляем файл, а не только чистим живой экземпляр: иначе старый
         // логин может вернуться из памяти EncryptedSharedPreferences.
-        if (!deleteSharedPreferenceStore(appContext, FILE_NAME)) return false
-        prefsCache.invalidate()
-        storeGeneration++
-        seenGeneration = storeGeneration
-        true
+        var deleted = false
+        try {
+            deleted = deleteSharedPreferenceStore(appContext, FILE_NAME)
+        } finally {
+            // Даже при частичном сбое живой экземпляр не должен отдать старую пару.
+            resetLiveStoreAfterDelete(
+                deleteSucceeded = deleted,
+                invalidateCache = { prefsCache.invalidate() },
+                bumpGeneration = {
+                    storeGeneration++
+                    seenGeneration = storeGeneration
+                },
+                resetMemory = {},
+            )
+        }
+        deleted
     }
 
     private companion object {

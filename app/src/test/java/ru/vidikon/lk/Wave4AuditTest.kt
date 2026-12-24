@@ -49,6 +49,62 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun profileWriteAfterLoginRequiresSameEpochAndNoWipe() {
+        assertTrue(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 4, wipeActive = false))
+        assertFalse(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 5, wipeActive = false))
+        assertFalse(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 4, wipeActive = true))
+    }
+
+    @Test
+    fun commitDuringWipeKeepsSignOutLoadingAndBusy() {
+        assertFalse(shouldResetCommitUiAfterWipe(wipePending = true, wipeActive = true))
+        assertFalse(shouldResetCommitUiAfterWipe(wipePending = true, wipeActive = false))
+        assertFalse(shouldResetCommitUiAfterWipe(wipePending = false, wipeActive = true))
+        assertTrue(shouldResetCommitUiAfterWipe(wipePending = false, wipeActive = false))
+        assertFalse(shouldClearProfileBusyAfterCommit(wipePending = true))
+        assertTrue(shouldClearProfileBusyAfterCommit(wipePending = false))
+    }
+
+    @Test
+    fun passwordSkipAbandonsDeepLinkUnlessBusyOrMissingCredentials() {
+        assertFalse(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = true,
+                hasSessionBackup = true,
+                login = "user",
+                password = "secret",
+            ),
+        )
+        assertFalse(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = false,
+                hasSessionBackup = false,
+                login = "",
+                password = "secret",
+            ),
+        )
+        assertTrue(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = false,
+                hasSessionBackup = true,
+                login = "",
+                password = "",
+            ),
+        )
+        assertTrue(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = false,
+                hasSessionBackup = false,
+                login = "user",
+                password = "secret",
+            ),
+        )
+        assertFalse(shouldClearNotificationOpenAfterSessionRestore(backupPresent = false, profilesRead = true))
+        assertFalse(shouldClearNotificationOpenAfterSessionRestore(backupPresent = true, profilesRead = false))
+        assertTrue(shouldClearNotificationOpenAfterSessionRestore(backupPresent = true, profilesRead = true))
+    }
+
+    @Test
     fun unparsedRentDoesNotClaimInsufficientFunds() {
         assertFalse(shouldNotifyInsufficientFunds(unparsedRent = true))
         assertTrue(shouldNotifyInsufficientFunds(unparsedRent = false))

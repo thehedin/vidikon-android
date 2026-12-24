@@ -70,6 +70,39 @@ class PreferenceFilesTest {
     }
 
     @Test
+    fun `named store delete still removes leftover files after a throw`() {
+        var leftoversDeleted = false
+        val deleted = deleteSharedPreferenceStore(
+            deleteNamedStore = { error("deleteSharedPreferences failed") },
+            deleteLeftoverFiles = {
+                leftoversDeleted = true
+                true
+            },
+        )
+        assertTrue(deleted)
+        assertTrue(leftoversDeleted)
+    }
+
+    @Test
+    fun `failed file delete still drops live cache generation and memory`() {
+        var cacheInvalidated = false
+        var generation = 3
+        var lastKnown: String? = "old-pin-or-profile"
+
+        val deleted = resetLiveStoreAfterDelete(
+            deleteSucceeded = false,
+            invalidateCache = { cacheInvalidated = true },
+            bumpGeneration = { generation++ },
+            resetMemory = { lastKnown = null },
+        )
+
+        assertFalse(deleted)
+        assertTrue(cacheInvalidated)
+        assertEquals(4, generation)
+        assertEquals(null, lastKnown)
+    }
+
+    @Test
     fun `recognises only files of the given store`() {
         assertTrue(isPreferenceFile("vidikon_profiles.xml", "vidikon_profiles"))
         assertTrue(isPreferenceFile("vidikon_profiles.xml.bak", "vidikon_profiles"))

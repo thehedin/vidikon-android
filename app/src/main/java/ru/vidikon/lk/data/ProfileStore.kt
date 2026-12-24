@@ -207,10 +207,22 @@ class ProfileStore(context: Context) {
     fun clear(): Boolean = synchronized(accessLock) {
         // Удаляем файл, а не только чистим живой экземпляр: иначе после
         // выхода старые профили могут вернуться из памяти EncryptedSharedPreferences.
-        if (!deleteSharedPreferenceStore(appContext, FILE_NAME)) return false
-        reopenStore()
-        lastKnown = ProfileState()
-        true
+        var deleted = false
+        try {
+            deleted = deleteSharedPreferenceStore(appContext, FILE_NAME)
+        } finally {
+            // Даже при частичном сбое живой экземпляр не должен отдать старые профили.
+            resetLiveStoreAfterDelete(
+                deleteSucceeded = deleted,
+                invalidateCache = { prefsCache.invalidate() },
+                bumpGeneration = {
+                    storeGeneration++
+                    seenGeneration = storeGeneration
+                },
+                resetMemory = { lastKnown = null },
+            )
+        }
+        deleted
     }
 
     /** Сбрасывает кэш и поколение, чтобы следующий доступ открыл файл заново. */
