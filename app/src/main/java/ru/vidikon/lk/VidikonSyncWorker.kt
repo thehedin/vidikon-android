@@ -62,6 +62,8 @@ class VidikonSyncWorker(
         // Каналы могли не создать, если воркер запустился до первого открытия
         // приложения, или пользователь удалил их в настройках Android.
         AppNotifications.createChannels(applicationContext)
+        // Demo не ходит в кабинет и не ставит фоновые проверки.
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return@withContext Result.success()
         // Полный выход уже начался: не трогаем кабинет и уведомления, чтобы
         // не показать данные удаляемого абонента после очистки.
         if (WipeState.isPending(applicationContext)) return@withContext Result.success()
@@ -518,10 +520,11 @@ class VidikonSyncWorker(
         // За время между проверками оплат могло быть несколько: показываем все новые,
         // объединяя их в одно уведомление.
         val holdKey = pendingHoldKey(state, payments, seen)
+        val window = paymentHistoryWindow(known, MAX_PAYMENT_KEYS).toSet()
         val fresh = payments
             .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
             .distinctBy { it.first }
-            .filter { (key, _) -> key !in seen && key != holdKey }
+            .filter { (key, _) -> key in window && key !in seen && key != holdKey }
             .map { it.second }
         if (fresh.isEmpty()) {
             // Даже без общего уведомления ключ заявки нельзя записывать в seen.
@@ -689,6 +692,7 @@ class VidikonSyncWorker(
             // Маркер выхода записывается до очистки: если он на диске,
             // расписание не возвращаем — его поставит следующий успешный вход.
             if (WipeState.isPending(context)) return
+            if (ru.vidikon.lk.demo.DemoMode.isEnabled) return
             val request = PeriodicWorkRequestBuilder<VidikonSyncWorker>(1, TimeUnit.HOURS)
                 .setConstraints(
                     Constraints.Builder()

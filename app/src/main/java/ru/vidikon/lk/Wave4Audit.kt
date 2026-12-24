@@ -17,7 +17,8 @@ internal fun shouldDeferNotificationNavigation(
  */
 internal fun shouldResetRequestedTabOnPaymentClose(
     notificationOpenPending: Boolean,
-): Boolean = !notificationOpenPending
+    deepLinkTabApplied: Boolean = false,
+): Boolean = !notificationOpenPending && !deepLinkTabApplied
 
 internal fun tariffSubmitEnabled(
     dateAllowed: Boolean,
@@ -36,6 +37,15 @@ internal fun shouldApplyNonCancellableResult(
     epochCurrent: Boolean,
     wipeActive: Boolean,
 ): Boolean = epochCurrent && !wipeActive
+
+/** Шлюз оплаты открываем только в той же эпохе и без wipe. */
+internal fun shouldPublishPaymentGateway(
+    epochCurrent: Boolean,
+    wipeActive: Boolean,
+): Boolean = epochCurrent && !wipeActive
+
+/** Заявку на зачисление не пишем, если полный выход уже начался. */
+internal fun shouldRememberPendingPayment(wipeActive: Boolean): Boolean = !wipeActive
 
 /** Запись профиля после входа допустима только в той же эпохе и без wipe. */
 internal fun shouldWriteProfileAfterLogin(
@@ -177,7 +187,8 @@ internal fun needsNavigationBarsPadding(
     cabinetSubScreen: Boolean,
     paymentGateway: Boolean,
     paymentResult: Boolean,
-): Boolean = cabinetSubScreen || paymentGateway || paymentResult
+    mainTabs: Boolean = false,
+): Boolean = cabinetSubScreen || paymentGateway || paymentResult || mainTabs
 
 internal const val LOGOUT_CONFIRM_BODY =
     "Будут удалены все сохранённые абоненты, пароли, " +
@@ -190,6 +201,12 @@ internal fun logoutConfirmWarnsFullWipe(text: String): Boolean =
         text.contains("PIN")
 
 internal fun paymentResultCloseSwitchesToBalance(): Boolean = true
+
+/** Demo не ставит и не выполняет фоновые проверки кабинета. */
+internal fun shouldRunBackgroundCabinetWork(
+    demoEnabled: Boolean,
+    wipePending: Boolean,
+): Boolean = !demoEnabled && !wipePending
 
 internal fun overlayDialogsAllowed(appLocked: Boolean): Boolean = !appLocked
 

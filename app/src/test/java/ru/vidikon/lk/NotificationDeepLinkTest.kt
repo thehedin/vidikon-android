@@ -91,4 +91,76 @@ class NotificationDeepLinkTest {
             ),
         )
     }
+
+    @Test
+    fun waitsWhileAutoLoginWipeOrDamagedProfiles() {
+        assertFalse(
+            shouldStartNotificationLogin(
+                token = null,
+                alreadyAttempted = false,
+                pendingToken = null,
+                loading = false,
+                profileBusy = false,
+                profilesLoaded = true,
+                hasActiveProfile = true,
+                autoLoggingIn = true,
+            ),
+        )
+        assertFalse(
+            shouldStartNotificationLogin(
+                token = null,
+                alreadyAttempted = false,
+                pendingToken = null,
+                loading = false,
+                profileBusy = false,
+                profilesLoaded = true,
+                hasActiveProfile = true,
+                wipePending = true,
+            ),
+        )
+        assertFalse(
+            shouldStartNotificationLogin(
+                token = null,
+                alreadyAttempted = false,
+                pendingToken = null,
+                loading = false,
+                profileBusy = false,
+                profilesLoaded = true,
+                hasActiveProfile = true,
+                profilesDamaged = true,
+            ),
+        )
+    }
+
+    @Test
+    fun manualTerminalRefusalClearsDeepLinkWhenQuietLoginIsImpossible() {
+        assertTrue(
+            shouldClearNotificationOpenOnManualLoginRefusal(
+                silent = false,
+                quietAutoLoginPossible = false,
+                terminalRefusal = true,
+            ),
+        )
+        assertFalse(
+            shouldClearNotificationOpenOnManualLoginRefusal(
+                silent = true,
+                quietAutoLoginPossible = false,
+                terminalRefusal = true,
+            ),
+        )
+        assertFalse(
+            shouldClearNotificationOpenOnManualLoginRefusal(
+                silent = false,
+                quietAutoLoginPossible = true,
+                terminalRefusal = true,
+            ),
+        )
+        assertFalse(
+            shouldClearNotificationOpenOnManualLoginRefusal(
+                silent = false,
+                quietAutoLoginPossible = false,
+                terminalRefusal = false,
+            ),
+        )
+    }
 }

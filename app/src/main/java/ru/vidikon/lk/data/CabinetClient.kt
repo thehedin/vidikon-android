@@ -30,16 +30,15 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-class SessionExpiredException(
+class SessionExpiredException : Exception("Сессия кабинета истекла")
+class PasswordChangeRequiredException(
     /**
      * Тело и адрес ответа 401/403, если кабинет вернул страницу смены пароля.
-     * Вход по этим полям отличает требование смены пароля от неверных данных.
+     * Вход по этим полям открывает форму, а не «Неверный логин или пароль».
      */
     val unauthorizedHtml: String? = null,
     val unauthorizedUrl: String? = null,
-) : Exception("Сессия кабинета истекла")
-class PasswordChangeRequiredException :
-    Exception("Кабинет требует смены пароля перед входом")
+) : Exception("Кабинет требует смены пароля перед входом")
 
 private const val BASE_URL = "https://cabinet.vidikon.tv"
 private const val BASE_HOST = "cabinet.vidikon.tv"
@@ -82,6 +81,13 @@ class CabinetClient {
     // пользователя), поэтому разделяемое состояние должно быть потокобезопасным.
     private val pendingChanges = ConcurrentHashMap<String, PendingChange>()
 
+    /**
+     * Общий замок поколения, cookie и pendingChanges: bump и очистка
+     * не должны разъезжаться с записью jar, иначе устаревший вход
+     * сотрёт cookie уже новой сессии.
+     */
+    private val sessionLock = Any()
+
     @Volatile
     private var cachedDashboard: Dashboard? = null
 
@@ -103,50 +109,56 @@ class CabinetClient {
             // Ответы без Set-Cookie не должны стирать сессию, полученную на предыдущих шагах.
             if (cookies.isEmpty()) return
             val started = requestEpoch.get()
-            if (started != null && !sessionEpoch.isCurrent(started)) return
             // Несколько запросов могут идти одновременно (загрузка экрана и действие
             // пользователя), а OkHttp вызывает CookieJar из разных потоков. Без блокировки
             // параллельная запись в обычный HashMap может потерять свежие cookie сессии.
-            synchronized(cookieStore) {
-                // Ключ включает path: cookie с одинаковым именем, но разными
-                // путями (/ и /api) — разные cookie, их нельзя схлопывать.
-                fun key(cookie: Cookie): String =
-                    "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
-                // RFC 6265: ответ может ставить cookie только своему хосту
-                // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
-                val host = url.host.lowercase()
-                val accepted = cookies.filter { cookie ->
-                    val domain = cookie.domain.trimStart('.').lowercase()
-                    host == domain || host.endsWith(".$domain")
+            synchronized(sessionLock) {
+                if (started != null && !sessionEpoch.isCurrent(started)) return
+                synchronized(cookieStore) {
+                    // Ключ включает path: cookie с одинаковым именем, но разными
+                    // путями (/ и /api) — разные cookie, их нельзя схлопывать.
+                    fun key(cookie: Cookie): String =
+                        "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                    // RFC 6265: ответ может ставить cookie только своему хосту
+                    // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
+                    val host = url.host.lowercase()
+                    val accepted = cookies.filter { cookie ->
+                        val domain = cookie.domain.trimStart('.').lowercase()
+                        host == domain || host.endsWith(".$domain")
+                    }
+                    if (accepted.isEmpty()) return
+                    val merged = cookieStore[url.host].orEmpty()
+                        .associateBy(::key)
+                        .toMutableMap()
+                    accepted.forEach { merged[key(it)] = it }
+                    cookieStore[url.host] = merged.values.toList()
                 }
-                if (accepted.isEmpty()) return
-                val merged = cookieStore[url.host].orEmpty()
-                    .associateBy(::key)
-                    .toMutableMap()
-                accepted.forEach { merged[key(it)] = it }
-                cookieStore[url.host] = merged.values.toList()
             }
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val started = requestEpoch.get()
             // Запрос чужой эпохи не должен уносить cookie уже сброшенной сессии.
-            if (started != null && !sessionEpoch.isCurrent(started)) return emptyList()
-            return synchronized(cookieStore) {
-                val now = System.currentTimeMillis()
-                // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
-                // иначе хранилище растёт, а при скачке часов старое значение
-                // могло бы снова пройти фильтр expiresAt.
-                val hosts = cookieStore.keys.toList()
-                for (host in hosts) {
-                    val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
-                    if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+            return synchronized(sessionLock) {
+                if (started != null && !sessionEpoch.isCurrent(started)) {
+                    return@synchronized emptyList()
                 }
-                cookieStore.values.flatten()
-                    .filter { it.matches(url) && it.expiresAt > now }
-                    // RFC 6265 §5.4: одноимённые cookie с более длинным path
-                    // должны идти первыми, иначе сервер прочитает устаревшую.
-                    .sortedByDescending { it.path.length }
+                synchronized(cookieStore) {
+                    val now = System.currentTimeMillis()
+                    // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
+                    // иначе хранилище растёт, а при скачке часов старое значение
+                    // могло бы снова пройти фильтр expiresAt.
+                    val hosts = cookieStore.keys.toList()
+                    for (host in hosts) {
+                        val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
+                        if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+                    }
+                    cookieStore.values.flatten()
+                        .filter { it.matches(url) && it.expiresAt > now }
+                        // RFC 6265 §5.4: одноимённые cookie с более длинным path
+                        // должны идти первыми, иначе сервер прочитает устаревшую.
+                        .sortedByDescending { it.path.length }
+                }
             }
         }
     }
@@ -252,7 +264,7 @@ class CabinetClient {
             csrf = csrfFrom(start.html)
         }
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         if (csrf == null) return LoginResult.Failure("Не удалось получить CSRF-токен кабинета")
@@ -271,18 +283,18 @@ class CabinetClient {
                 ),
                 referer = "$BASE_URL/",
             )
-        } catch (exception: SessionExpiredException) {
+        } catch (exception: PasswordChangeRequiredException) {
             // 401/403 страницы смены пароля — не отказ в учётных данных:
             // кабинет уже принял логин и требует задать новый пароль.
-            passwordChangeResultFromUnauthorized(exception, login, csrf, startedEpoch)
-                ?.let { return it }
+            return passwordChangeRequiredFromLogin(exception, login, csrf, startedEpoch)
+        } catch (exception: SessionExpiredException) {
             // Кабинет отвечает 401 на неверные данные, а 401 со страницей
             // входа общий разбор считает истёкшей сессией. На форме входа
             // это именно неверный логин/пароль.
             return LoginResult.Failure("Неверный логин или пароль")
         }
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
 
@@ -298,9 +310,9 @@ class CabinetClient {
                 ?: fallbackPasswordForm(login, csrf)
                 ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
             val pendingToken = UUID.randomUUID().toString()
-            pendingChanges[pendingToken] = pending.second
+            rememberPending(pendingToken, pending.second)
             if (!sessionEpoch.isCurrent(startedEpoch)) {
-                clearSessionCookies()
+                clearSessionCookies(startedEpoch)
                 return LoginResult.Failure("Сессия кабинета сброшена")
             }
             return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
@@ -313,33 +325,38 @@ class CabinetClient {
             // редиректит на смену пароля. Повторно читаем форму уже из этой сессии.
             val form = passwordChangeForm()
             val pendingToken = UUID.randomUUID().toString()
-            pendingChanges[pendingToken] = PendingChange(
-                login,
-                form.action,
-                form.csrf,
-                form.r,
-                form.submitName,
-                form.submitValue,
+            rememberPending(
+                pendingToken,
+                PendingChange(
+                    login,
+                    form.action,
+                    form.csrf,
+                    form.r,
+                    form.submitName,
+                    form.submitValue,
+                ),
             )
             if (!sessionEpoch.isCurrent(startedEpoch)) {
-                clearSessionCookies()
+                clearSessionCookies(startedEpoch)
                 return LoginResult.Failure("Сессия кабинета сброшена")
             }
             return LoginResult.PasswordChangeRequired(pendingToken, form)
-        } catch (exception: SessionExpiredException) {
+        } catch (exception: PasswordChangeRequiredException) {
             // После принятого логина 401/403 формы смены пароля нельзя
             // выдавать за неверный логин: сессия есть, кабинет ждёт новый пароль.
-            passwordChangeResultFromUnauthorized(exception, login, csrf, startedEpoch)
-                ?.let { return it }
+            return passwordChangeRequiredFromLogin(exception, login, csrf, startedEpoch)
+        } catch (exception: SessionExpiredException) {
             // Мы только что отправили форму входа: если кабинет всё равно
             // показывает страницу входа, учётные данные не приняты. «Сессия
             // истекла» сразу после логина только путает пользователя.
             return LoginResult.Failure("Неверный логин или пароль")
         }
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
+        // Успешный вход закрывает прежние токены смены пароля этой сессии.
+        clearPendingChanges()
         cachedDashboard = dashboard
         return LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
     }
@@ -362,7 +379,7 @@ class CabinetClient {
         confirmPassword: String,
     ): LoginResult {
         val startedEpoch = sessionEpoch.current()
-        val pending = pendingChanges[pendingToken]
+        val pending = pendingChange(pendingToken)
             ?: return LoginResult.Failure("Нет активной сессии смены пароля")
         if (newPassword != confirmPassword) {
             return LoginResult.Failure("Пароли не совпадают")
@@ -385,7 +402,7 @@ class CabinetClient {
             retryOnFailure = false,
         )
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         if (looksLikeLogin(response)) {
@@ -393,13 +410,15 @@ class CabinetClient {
             // страницу входа. Явно выходим (login() очищает cookie) и входим
             // заново уже с новым паролем. Это подтверждает смену и даёт рабочую
             // сессию, а не мёртвую.
-            return loginAfterPasswordChange(
+            val verified = loginAfterPasswordChange(
                 loginName = pending.login,
                 newPassword = newPassword,
                 currentPassword = currentPassword,
                 alreadyLocked = true,
                 startedEpoch = startedEpoch,
-            ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
+            )
+            restorePendingOnFailure(verified, pendingToken, pending)
+            return verified
         }
         // Валидация не прошла: кабинет снова показывает ту же форму.
         // Не пытаемся входить новым паролем — иначе пользователь увидит
@@ -414,7 +433,7 @@ class CabinetClient {
                 response.html,
                 pending.login,
                 csrfFrom(response.html) ?: pending.csrf,
-            )?.second?.let { refreshed -> pendingChanges[pendingToken] = refreshed }
+            )?.second?.let { refreshed -> rememberPending(pendingToken, refreshed) }
             return LoginResult.Failure(
                 messageFrom(response.html)
                     ?: errorText(response.html)
@@ -423,32 +442,35 @@ class CabinetClient {
         }
         // Ответ не форма и не страница входа: успех не доказан. Проверяем
         // новый пароль повторным входом.
-        return loginAfterPasswordChange(
+        val verified = loginAfterPasswordChange(
             loginName = pending.login,
             newPassword = newPassword,
             currentPassword = currentPassword,
             alreadyLocked = true,
             startedEpoch = startedEpoch,
-        ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
+        )
+        restorePendingOnFailure(verified, pendingToken, pending)
+        return verified
     }
 
-/**
- * Токен смены пароля теряется, когда проверка нового пароля выполняется
- * через attemptLogin → login(): тот очищает сессию вместе с pendingChanges.
- * Восстанавливать токен нужно только когда пароль НЕ подтверждён и НЕ сменён
- * (`passwordChanged = false`): при passwordChanged = true прежняя сессия и
- * форма уже бесполезны, а при успехе токен очищается самим login().
- */
-    /** Восстанавливает токен, если пароль подтвердить не удалось. */
-    private fun restorePendingOnFailure(
-    result: LoginResult,
-    pendingToken: String,
-    pending: PendingChange,
-) {
-    if (shouldRestorePendingChange(result)) {
-        pendingChanges[pendingToken] = pending
+    /**
+     * Токен смены пароля теряется, когда проверка нового пароля выполняется
+     * через attemptLogin → login(): тот очищает сессию вместе с pendingChanges.
+     * Прежний CSRF после повторного входа уже недействителен: форму
+     * перечитываем, а если это не удалось — токен не восстанавливаем.
+     */
+    private suspend fun restorePendingOnFailure(
+        result: LoginResult,
+        pendingToken: String,
+        pending: PendingChange,
+    ) {
+        if (!shouldRestorePendingChange(result)) return
+        val refreshed = pendingChangeFromRefreshedForm(
+            previous = pending,
+            refreshed = runCatching { passwordChangeForm() }.getOrNull(),
+        ) ?: return
+        rememberPending(pendingToken, refreshed)
     }
-}
 
     /**
      * Повторный вход после смены пароля — единственное доказательство того,
@@ -465,7 +487,7 @@ class CabinetClient {
         startedEpoch: Int = sessionEpoch.current(),
     ): LoginResult {
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         val verified = attemptLogin(loginName, newPassword, alreadyLocked)
@@ -583,7 +605,7 @@ class CabinetClient {
             retryOnFailure = false,
         )
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return PasswordChangeResult.Failure("Сессия кабинета сброшена")
         }
         if (looksLikeLogin(response)) {
@@ -1067,14 +1089,27 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     }
 
     fun clearSession() {
-        // Сначала bump эпохи, потом очистка cookie: вход, который ещё в сети,
-        // увидит чужое поколение и не закрепит новую сессию после выхода.
-        sessionEpoch.bump()
-        clearSessionCookies()
+        // bump и очистка под одним замком с jar: иначе устаревший вход
+        // мог стереть cookie уже новой сессии после параллельного logout.
+        synchronized(sessionLock) {
+            sessionEpoch.bump()
+            clearSessionCookiesLocked()
+        }
     }
 
-    /** Стирает cookie текущей попытки входа, не объявляя внешний logout. */
-    private fun clearSessionCookies() {
+    /**
+     * Стирает cookie только если [expectedEpoch] ещё текущее поколение.
+     * Устаревший вход не должен снимать cookie сессии, которая уже сменилась.
+     */
+    private fun clearSessionCookies(expectedEpoch: Int) {
+        synchronized(sessionLock) {
+            if (!sessionEpoch.isCurrent(expectedEpoch)) return
+            clearSessionCookiesLocked()
+        }
+    }
+
+    /** Безусловная очистка: вызывать только под [sessionLock] после bump. */
+    private fun clearSessionCookiesLocked() {
         synchronized(cookieStore) { cookieStore.clear() }
         pendingChanges.clear()
         cachedDashboard = null
@@ -1087,32 +1122,49 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
      * ещё со старой сессией, запишет cookie обратно уже после сброса.
      */
     private fun resetCookiesForFreshLogin(): Int {
-        sessionEpoch.bump()
-        clearSessionCookies()
-        return sessionEpoch.current()
+        synchronized(sessionLock) {
+            sessionEpoch.bump()
+            clearSessionCookiesLocked()
+            return sessionEpoch.current()
+        }
+    }
+
+    private fun rememberPending(token: String, pending: PendingChange) {
+        synchronized(sessionLock) { pendingChanges[token] = pending }
+    }
+
+    private fun pendingChange(token: String): PendingChange? =
+        synchronized(sessionLock) { pendingChanges[token] }
+
+    private fun clearPendingChanges() {
+        synchronized(sessionLock) { pendingChanges.clear() }
     }
 
     /**
      * 401/403 со страницей смены пароля во время входа: разбираем форму из
      * тела ответа и не мапим отказ в «Неверный логин или пароль».
      */
-    private fun passwordChangeResultFromUnauthorized(
-        exception: SessionExpiredException,
+    private suspend fun passwordChangeRequiredFromLogin(
+        exception: PasswordChangeRequiredException,
         login: String,
         csrf: String,
         startedEpoch: Int,
-    ): LoginResult? {
-        val html = exception.unauthorizedHtml ?: return null
-        val url = exception.unauthorizedUrl ?: return null
-        if (!looksLikePasswordChange(Page(html, url))) return null
-        val token = csrfFrom(html) ?: csrf
-        val pending = parsePasswordForm(html, login, token)
-            ?: fallbackPasswordForm(login, token)
-            ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
+    ): LoginResult {
+        val html = exception.unauthorizedHtml
+        val url = exception.unauthorizedUrl
+        val pending = if (html != null && url != null && looksLikePasswordChange(Page(html, url))) {
+            val token = csrfFrom(html) ?: csrf
+            parsePasswordForm(html, login, token) ?: fallbackPasswordForm(login, token)
+        } else {
+            val form = runCatching { passwordChangeForm() }.getOrNull()
+            form?.let {
+                it to PendingChange(login, it.action, it.csrf, it.r, it.submitName, it.submitValue)
+            }
+        } ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
         val pendingToken = UUID.randomUUID().toString()
-        pendingChanges[pendingToken] = pending.second
+        rememberPending(pendingToken, pending.second)
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
@@ -1131,8 +1183,14 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         requestEpoch.remove()
     }
 
-    internal fun cookieCountForTest(): Int = synchronized(cookieStore) {
-        cookieStore.values.sumOf { it.size }
+    internal fun cookieCountForTest(): Int = synchronized(sessionLock) {
+        synchronized(cookieStore) {
+            cookieStore.values.sumOf { it.size }
+        }
+    }
+
+    internal fun clearSessionCookiesForTest(expectedEpoch: Int) {
+        clearSessionCookies(expectedEpoch)
     }
 
     internal fun resetCookiesForFreshLoginForTest(): Int = resetCookiesForFreshLogin()
@@ -1140,16 +1198,22 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     internal fun httpErrorForTest(code: Int, html: String, url: String): Exception =
         httpError(code, html, url)
 
-    internal fun passwordChangeResultFromUnauthorizedForTest(
-        exception: SessionExpiredException,
+    internal suspend fun passwordChangeRequiredFromLoginForTest(
+        exception: PasswordChangeRequiredException,
         login: String,
         csrf: String,
-    ): LoginResult? = passwordChangeResultFromUnauthorized(
+    ): LoginResult = passwordChangeRequiredFromLogin(
         exception,
         login,
         csrf,
         sessionEpoch.current(),
     )
+
+    internal fun clearPendingOnSuccessForTest() {
+        clearPendingChanges()
+    }
+
+    internal fun pendingCsrfForTest(token: String): String? = pendingChange(token)?.csrf
 
     internal fun rememberDashboardForTest(started: Int, dashboard: Dashboard) {
         if (sessionEpoch.isCurrent(started)) cachedDashboard = dashboard
@@ -1158,10 +1222,10 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     internal fun cachedDashboardForTest(): Dashboard? = cachedDashboard
 
     internal fun rememberPendingForTest(token: String, pending: PendingChange) {
-        pendingChanges[token] = pending
+        rememberPending(token, pending)
     }
 
-    internal fun pendingCountForTest(): Int = pendingChanges.size
+    internal fun pendingCountForTest(): Int = synchronized(sessionLock) { pendingChanges.size }
 
     internal suspend fun holdLoginMutexForTest(block: suspend () -> Unit) {
         loginMutex.withLock { block() }
@@ -1382,7 +1446,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
             if (looksLikePasswordChange(page)) {
                 // Страницу и адрес сохраняем: вход не должен превратить
                 // требование смены пароля в «Неверный логин или пароль».
-                SessionExpiredException(html, url)
+                PasswordChangeRequiredException(html, url)
             } else if (looksLikeLogin(page)) {
                 SessionExpiredException()
             } else {
@@ -2045,3 +2109,23 @@ private fun fallbackPasswordForm(
  */
 internal fun shouldRestorePendingChange(result: LoginResult): Boolean =
     result is LoginResult.Failure && !result.passwordChanged
+
+/**
+ * После неудачного подтверждения пароля нельзя возвращать CSRF прошлой
+ * сессии: login() уже сменил cookie. Без свежей формы токен не восстанавливаем.
+ */
+internal fun pendingChangeFromRefreshedForm(
+    previous: PendingChange,
+    refreshed: PasswordChangeForm?,
+): PendingChange? {
+    val form = refreshed ?: return null
+    val csrf = form.csrf.trim()
+    if (csrf.isEmpty()) return null
+    return previous.copy(
+        action = form.action,
+        csrf = csrf,
+        r = form.r,
+        submitName = form.submitName,
+        submitValue = form.submitValue,
+    )
+}

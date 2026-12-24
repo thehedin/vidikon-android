@@ -21,6 +21,13 @@ class Wave4AuditTest {
                 paymentResultOpen = true,
             ),
         )
+        assertTrue(
+            shouldDeferNotificationNavigation(
+                paymentBusy = false,
+                paymentGatewayOpen = false,
+                paymentResultOpen = true,
+            ),
+        )
         assertFalse(shouldDeferNotificationNavigation(paymentBusy = false, paymentGatewayOpen = false))
     }
 
@@ -29,6 +36,12 @@ class Wave4AuditTest {
         // Пока deep-link ждёт, закрытие окна оплаты не должно вернуть «Баланс».
         assertFalse(shouldResetRequestedTabOnPaymentClose(notificationOpenPending = true))
         assertTrue(shouldResetRequestedTabOnPaymentClose(notificationOpenPending = false))
+        assertFalse(
+            shouldResetRequestedTabOnPaymentClose(
+                notificationOpenPending = false,
+                deepLinkTabApplied = true,
+            ),
+        )
     }
 
     @Test
@@ -46,6 +59,11 @@ class Wave4AuditTest {
         assertTrue(shouldApplyNonCancellableResult(epochCurrent = true, wipeActive = false))
         assertFalse(shouldClearPendingAfterCredit(epochCurrent = false, shown = true))
         assertTrue(shouldClearPendingAfterCredit(epochCurrent = true, shown = true))
+        assertFalse(shouldPublishPaymentGateway(epochCurrent = false, wipeActive = false))
+        assertFalse(shouldPublishPaymentGateway(epochCurrent = true, wipeActive = true))
+        assertTrue(shouldPublishPaymentGateway(epochCurrent = true, wipeActive = false))
+        assertFalse(shouldRememberPendingPayment(wipeActive = true))
+        assertTrue(shouldRememberPendingPayment(wipeActive = false))
     }
 
     @Test
@@ -209,6 +227,14 @@ class Wave4AuditTest {
         assertTrue(needsNavigationBarsPadding(cabinetSubScreen = true, paymentGateway = false, paymentResult = false))
         assertTrue(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = true, paymentResult = false))
         assertTrue(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = false, paymentResult = true))
+        assertTrue(
+            needsNavigationBarsPadding(
+                cabinetSubScreen = false,
+                paymentGateway = false,
+                paymentResult = false,
+                mainTabs = true,
+            ),
+        )
         assertFalse(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = false, paymentResult = false))
     }
 
@@ -221,6 +247,13 @@ class Wave4AuditTest {
     @Test
     fun paymentResultCloseReturnsToBalanceTab() {
         assertTrue(paymentResultCloseSwitchesToBalance())
+    }
+
+    @Test
+    fun demoAndWipeSkipBackgroundCabinetWork() {
+        assertFalse(shouldRunBackgroundCabinetWork(demoEnabled = true, wipePending = false))
+        assertFalse(shouldRunBackgroundCabinetWork(demoEnabled = false, wipePending = true))
+        assertTrue(shouldRunBackgroundCabinetWork(demoEnabled = false, wipePending = false))
     }
 
     @Test

@@ -366,7 +366,12 @@ class MainActivity : FragmentActivity() {
                     // «Баланс» — там же откроется итоговый экран.
                     // Если deep-link ещё ждёт, запрошенную вкладку не затираем.
                     onPaymentClosedToBalance = {
-                        if (shouldResetRequestedTabOnPaymentClose(vm.uiState.notificationOpenPending)) {
+                        if (shouldResetRequestedTabOnPaymentClose(
+                                notificationOpenPending = vm.uiState.notificationOpenPending,
+                                deepLinkTabApplied = requestedTab.value != HomeTab.Balance &&
+                                    !deepLinkConsumed,
+                            )
+                        ) {
                             requestedTab.value = HomeTab.Balance
                             requestedTabVersion.intValue += 1
                         }
@@ -608,10 +613,14 @@ fun VidikonApp(
         state.loading,
         state.profileBusy,
         state.notificationOpenPending,
+        state.autoLoggingIn,
+        state.wipePending,
+        state.profilesDamaged,
     ) {
         if (!state.notificationOpenPending || appLocked) return@LaunchedEffect
         if (state.pendingToken != null || !state.profilesLoaded) return@LaunchedEffect
         if (state.loading || state.profileBusy) return@LaunchedEffect
+        if (state.autoLoggingIn || state.wipePending || state.profilesDamaged) return@LaunchedEffect
         if (state.token == null) vm.loginForNotification()
     }
 
@@ -632,13 +641,20 @@ fun VidikonApp(
         state.activeProfileId,
         state.paymentBusy,
         state.paymentGatewayUrl,
+        state.paymentResult,
+        state.paymentResultPending,
     ) {
         val id = requestedProfileId ?: run {
             profileSwitchAccepted = false
             return@LaunchedEffect
         }
         if (appLocked) return@LaunchedEffect
-        if (shouldDeferNotificationNavigation(state.paymentBusy, state.paymentGatewayUrl != null)) {
+        if (shouldDeferNotificationNavigation(
+                state.paymentBusy,
+                state.paymentGatewayUrl != null,
+                state.paymentResult != null || state.paymentResultPending,
+            )
+        ) {
             return@LaunchedEffect
         }
         if (state.pendingToken != null) return@LaunchedEffect
@@ -823,8 +839,11 @@ fun VidikonApp(
                 PaymentResultScreen(
                     result = result,
                     onClose = {
+                        val pendingDeepLink = vm.uiState.notificationOpenPending
                         vm.dismissPaymentResult()
-                        if (paymentResultCloseSwitchesToBalance()) {
+                        if (paymentResultCloseSwitchesToBalance() &&
+                            shouldResetRequestedTabOnPaymentClose(pendingDeepLink)
+                        ) {
                             onPaymentClosedToBalance()
                         }
                     },
@@ -2137,7 +2156,19 @@ fun HomeScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (subScreen == null) {
-                NavigationBar {
+                NavigationBar(
+                    modifier = if (needsNavigationBarsPadding(
+                            cabinetSubScreen = false,
+                            paymentGateway = false,
+                            paymentResult = false,
+                            mainTabs = true,
+                        )
+                    ) {
+                        Modifier.navigationBarsPadding()
+                    } else {
+                        Modifier
+                    },
+                ) {
                     NavigationBarItem(
                         selected = tab == HomeTab.Balance,
                         onClick = {
