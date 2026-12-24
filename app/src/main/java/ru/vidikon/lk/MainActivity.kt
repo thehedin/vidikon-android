@@ -4488,12 +4488,6 @@ fun NotificationsContent(
                 Text("Настройка рассылок")
             }
         }
-        item {
-            Text(
-                text = "Новости",
-                style = MaterialTheme.typography.titleMedium,
-            )
-        }
         if (vkPosts.isEmpty()) {
             item {
                 Text(
