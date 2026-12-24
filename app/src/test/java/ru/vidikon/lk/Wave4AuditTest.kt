@@ -214,6 +214,14 @@ class Wave4AuditTest {
         assertTrue(needsNavigationBarsPadding(cabinetSubScreen = true, paymentGateway = false, paymentResult = false))
         assertTrue(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = true, paymentResult = false))
         assertTrue(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = false, paymentResult = true))
+        assertTrue(
+            needsNavigationBarsPadding(
+                cabinetSubScreen = false,
+                paymentGateway = false,
+                paymentResult = false,
+                mainTabs = true,
+            ),
+        )
         assertFalse(needsNavigationBarsPadding(cabinetSubScreen = false, paymentGateway = false, paymentResult = false))
     }
 

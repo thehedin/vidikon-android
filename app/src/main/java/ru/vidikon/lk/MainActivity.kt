@@ -2141,7 +2141,19 @@ fun HomeScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (subScreen == null) {
-                NavigationBar {
+                NavigationBar(
+                    modifier = if (needsNavigationBarsPadding(
+                            cabinetSubScreen = false,
+                            paymentGateway = false,
+                            paymentResult = false,
+                            mainTabs = true,
+                        )
+                    ) {
+                        Modifier.navigationBarsPadding()
+                    } else {
+                        Modifier
+                    },
+                ) {
                     NavigationBarItem(
                         selected = tab == HomeTab.Balance,
                         onClick = {
