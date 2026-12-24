@@ -105,7 +105,7 @@ internal fun resolveSecuritySettings(
 internal fun paymentCheckRetryHorizonMs(delaysMinutes: IntArray): Long =
     delaysMinutes.sumOf { it.toLong() } * 60_000L
 
-/** Пока замок на экране, нижний слой недоступен TalkBack, фокусу и клавишам. */
+/** Пока замок на экране, нижний слой недоступен TalkBack и фокусу. */
 internal data class LockModalPolicy(
     val hideUnderlyingFromAccessibility: Boolean,
     val blockUnderlyingFocus: Boolean,
@@ -115,7 +115,8 @@ internal data class LockModalPolicy(
 internal fun lockModalPolicy(locked: Boolean): LockModalPolicy = LockModalPolicy(
     hideUnderlyingFromAccessibility = locked,
     blockUnderlyingFocus = locked,
-    consumeHardwareKeys = locked,
+    // Клавиши замка не глотаем: Enter, Space и DPAD нужны кнопкам PIN.
+    consumeHardwareKeys = false,
 )
 
 internal fun pinLockoutTickerActive(lockoutMs: Long): Boolean = lockoutMs > 0

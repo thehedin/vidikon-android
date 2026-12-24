@@ -821,6 +821,8 @@ fun VidikonApp(
 
             }
 
+            }
+
             if (lockVisible) {
                 AppLockScreen(
                     store = securityStore,
@@ -852,7 +854,6 @@ fun VidikonApp(
                 !state.wipePending
             ) {
                 ProfileDamageDialog(vm = vm)
-            }
             }
         }
     }

@@ -116,7 +116,8 @@ class Wave4AuditTest {
         val locked = lockModalPolicy(locked = true)
         assertTrue(locked.hideUnderlyingFromAccessibility)
         assertTrue(locked.blockUnderlyingFocus)
-        assertTrue(locked.consumeHardwareKeys)
+        // Корень замка не перехватывает клавиши кнопок.
+        assertFalse(locked.consumeHardwareKeys)
         val unlocked = lockModalPolicy(locked = false)
         assertFalse(unlocked.hideUnderlyingFromAccessibility)
         assertFalse(unlocked.blockUnderlyingFocus)
