@@ -54,7 +54,7 @@ jobs:
           VIDIKON_STORE_PASSWORD: ${{ secrets.VIDIKON_STORE_PASSWORD }}
           VIDIKON_KEY_ALIAS: ${{ secrets.VIDIKON_KEY_ALIAS }}
           VIDIKON_KEY_PASSWORD: ${{ secrets.VIDIKON_KEY_PASSWORD }}
-        run: ./gradlew testReleaseUnitTest :app:assembleRelease --no-daemon
+        run: ./gradlew testDebugUnitTest testReleaseUnitTest :app:assembleRelease --no-daemon
 
       - name: Verify APK signature
         run: |
