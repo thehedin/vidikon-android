@@ -183,4 +183,12 @@ class ConnectClientTest {
         assertNull(parseCaptchaMintResult("garbage"))
         assertNull(parseCaptchaMintResult(""))
     }
+
+    @Test
+    fun connectRequestsStayOnHttpsProviderHost() {
+        assertTrue(connectRequestAllowed("https", "vidikon.tv"))
+        assertFalse(connectRequestAllowed("http", "vidikon.tv"))
+        assertFalse(connectRequestAllowed("https", "evil.example"))
+        assertFalse(connectRequestAllowed("https", "cabinet.vidikon.tv"))
+    }
 }

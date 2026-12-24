@@ -1,6 +1,7 @@
 package ru.vidikon.lk.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,5 +68,14 @@ class MarketParserTest {
         assertTrue(client.parseProducts("""{"response":{"items":[{}]}}""").isEmpty())
         // bestImageUrl на пустом входе тоже не должен падать.
         assertNull(client.bestImageUrl(null))
+    }
+
+    @Test
+    fun marketRequestsStayOnHttpsVkHosts() {
+        assertTrue(marketRequestAllowed("https", "vk.ru"))
+        assertTrue(marketRequestAllowed("https", "web.api.vk.ru"))
+        assertFalse(marketRequestAllowed("http", "vk.ru"))
+        assertFalse(marketRequestAllowed("https", "vk.com"))
+        assertFalse(marketRequestAllowed("https", "evil.example"))
     }
 }
