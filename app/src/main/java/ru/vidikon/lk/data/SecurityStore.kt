@@ -96,6 +96,7 @@ class SecurityStore(context: Context) {
     /** Включает вход по PIN. Возвращает true, если запись сохранилась. */
     @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен, чтобы не оставить защиту без PIN.
     fun enable(pin: String): Boolean = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return false
         if (!isValidPin(pin)) return false
         val store = prefs ?: return false
         val algorithm = availableKdf() ?: return false
@@ -116,6 +117,7 @@ class SecurityStore(context: Context) {
     /** Меняет PIN, оставляя вход по PIN включённым. */
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun setPin(pin: String): Boolean = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return false
         if (!isValidPin(pin)) return false
         val store = prefs ?: return false
         val algorithm = availableKdf() ?: return false
@@ -140,6 +142,7 @@ class SecurityStore(context: Context) {
      */
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun disable(): Boolean = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return true
         // Файлы защиты уже сброшены: выключать нечего.
         val store = prefs ?: return false
         resetPinFailuresLocked(store)
@@ -160,12 +163,14 @@ class SecurityStore(context: Context) {
      * даже не запускает PBKDF2.
      */
     fun lockoutRemainingMs(): Long = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return 0L
         val store = prefs ?: return 0L
         (store.getLong(KEY_BLOCKED_UNTIL, 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
     }
 
     /** Проверяет PIN. false — неверный код или пауза, true — вход разрешён. */
     fun verify(pin: String): Boolean = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return false
         // Пустой/неформатный PIN не может быть верным, но и расходовать
         // лимит попыток на пустое поле нельзя.
         if (!isValidPin(pin)) return false
@@ -217,6 +222,7 @@ class SecurityStore(context: Context) {
 
     @SuppressLint("UseKtx", "ApplySharedPref")
     fun setBiometricEnabled(enabled: Boolean): Boolean = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return false
         val store = prefs ?: return false
         // commit(): экран должен показать реальное состояние после перечитывания,
         // а не подтверждать запись, которая могла не сохраниться.
@@ -231,6 +237,10 @@ class SecurityStore(context: Context) {
      * нельзя считать снятой.
      */
     fun clear(): Boolean = synchronized(accessLock) {
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) {
+            cachedSettings = SecuritySettings()
+            return true
+        }
         // Удаляем файл целиком: edit().clear() оставляет живой
         // EncryptedSharedPreferences, который может вернуть старый PIN.
         var deleted = false

@@ -18,6 +18,14 @@ object DemoMode {
         // Флаг из intent в release не читаем.
     }
 
+    internal fun latch(requested: Boolean) {
+        // Release demo не включает.
+    }
+
+    internal fun resetForTest() {
+        // Release demo всегда выключен.
+    }
+
     fun profile(): Profile = Profile(id = "", login = "", password = "")
 
     fun supportHtml(): String = ""

@@ -1,7 +1,9 @@
 package ru.vidikon.lk.demo
 
 import okhttp3.Request
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +13,22 @@ import ru.vidikon.lk.data.parsePayments
 
 /** Фикстуры demo должны разбираться теми же парсерами, что и живые ответы. */
 class DemoFixturesTest {
+    @After
+    fun resetDemoLatch() {
+        DemoMode.resetForTest()
+    }
+
+    @Test
+    fun demoLatchSurvivesIntentWithoutExtra() {
+        DemoMode.resetForTest()
+        DemoMode.latch(true)
+        assertTrue(DemoMode.isEnabled)
+        DemoMode.latch(false)
+        assertTrue(DemoMode.isEnabled)
+        DemoMode.resetForTest()
+        assertFalse(DemoMode.isEnabled)
+    }
+
     @Test
     fun cabinetDashboardAndProfileParse() {
         val index = DemoFixtures.payload(
