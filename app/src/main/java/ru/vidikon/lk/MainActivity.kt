@@ -644,10 +644,12 @@ fun VidikonApp(
         if (!vm.uiState.profilesLoaded) return@LaunchedEffect
         if (vm.uiState.profileBusy) return@LaunchedEffect
         if (profileSwitchAccepted) {
-            // Попытка завершилась (успехом или отказом): deep-link больше
-            // не держим, иначе он завис бы навсегда.
             profileSwitchAccepted = false
-            onProfileRequestHandled()
+            // Успех — только если нужный абонент уже активен или его больше нет.
+            // Если старт переключения не состоялся, deep-link не гасим.
+            if (state.activeProfileId == id || state.savedProfiles.none { it.id == id }) {
+                onProfileRequestHandled()
+            }
             return@LaunchedEffect
         }
         val current = vm.uiState

@@ -52,6 +52,14 @@ class PendingPaymentHoldTest {
     }
 
     @Test
+    fun `seen limit keeps the freshly shown payment key`() {
+        val seen = (1..500).map { "id:$it" }.toSet()
+        val merged = mergeSeenPaymentKeys(listOf("id:new"), seen = seen, holdKey = null, limit = 500)
+        assertEquals(500, merged.size)
+        assertTrue("id:new" in merged)
+    }
+
+    @Test
     fun `processing payment stays out of seen until credited`() {
         val processing = Payment(
             date = "15 декабря 2026",

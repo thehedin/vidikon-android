@@ -191,6 +191,8 @@ class VidikonSyncWorker(
 
         // Если проверки для этого абонента не нужны — в кабинет не входим.
         if (!runPayments && !runBalance) return
+        // Профиль могли удалить, пока воркер читал список.
+        if (!profileExists(profileId, profileStore)) return
 
         val repository = VidikonRepository()
         try {
@@ -563,9 +565,9 @@ class VidikonSyncWorker(
         )
     }
 
-    /** Свежие ключи идут первыми, давние ограничиваем по количеству. */
+    /** Свежие ключи идут первыми: лимит 500 не должен выкинуть только что показанный платёж. */
     private fun mergePaymentKeys(known: List<String>, seen: Set<String>): Set<String> =
-        (known + seen.sorted()).distinct().take(MAX_PAYMENT_KEYS).toSet()
+        mergeSeenPaymentKeys(known, seen, holdKey = null, limit = MAX_PAYMENT_KEYS)
 
     /** Один платёж — сумма, несколько — одна общая сумма, чтобы не спамить. */
     private fun paymentText(payments: List<Payment>): String {
@@ -616,6 +618,12 @@ class VidikonSyncWorker(
             // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
             // чем молчать месяц.
             val amount = parseMoney(payment.amount) ?: return@forEachIndexed
+            // Статуса недостаточно: пополнение «Принят» на ту же сумму
+            // не должно закрывать абонплату.
+            val looksLikeCharge = amount < 0 ||
+                status.contains("списан") ||
+                payment.method.orEmpty().lowercase().contains("списан")
+            if (!looksLikeCharge) return@forEachIndexed
             // Близкая к абонплате сумма, а не «любая не меньше»: иначе один
             // платёж 900 закрывал бы две услуги по 500.
             if (kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)) {
@@ -745,6 +753,12 @@ internal fun rentsWereCharged(
                 return@firstOrNull false
             }
             val amount = parseMoney(payment.amount) ?: return@firstOrNull false
+            // Одного статуса мало: пополнение 1-го числа тоже бывает «Принят».
+            // Списание отличаем по отрицательной сумме или явному признаку списания.
+            val looksLikeCharge = amount < 0 ||
+                status.contains("списан") ||
+                payment.method.orEmpty().lowercase().contains("списан")
+            if (!looksLikeCharge) return@firstOrNull false
             kotlin.math.abs(kotlin.math.abs(amount) - rent) <= maxOf(1.0, rent * 0.1)
         } ?: return@all false
         used += index

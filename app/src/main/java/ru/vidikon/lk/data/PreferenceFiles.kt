@@ -19,6 +19,16 @@ import java.io.File
 internal fun deletePreferenceFiles(appContext: Context, fileName: String): Boolean =
     deletePreferenceFiles(File(appContext.dataDir, "shared_prefs"), fileName)
 
+/**
+ * Стирает файл хранилища через Context и добивает `.bak`/keyset.
+ * Одного `edit().clear()` мало: живой EncryptedSharedPreferences может
+ * вернуть старые значения из памяти.
+ */
+internal fun deleteSharedPreferenceStore(appContext: Context, fileName: String): Boolean {
+    appContext.deleteSharedPreferences(fileName)
+    return deletePreferenceFiles(appContext, fileName)
+}
+
 internal fun deletePreferenceFiles(directory: File, fileName: String): Boolean {
     fun leftovers(): List<File> = directory
         .listFiles { file -> isPreferenceFile(file.name, fileName) }

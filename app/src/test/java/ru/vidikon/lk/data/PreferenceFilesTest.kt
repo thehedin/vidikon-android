@@ -59,6 +59,17 @@ class PreferenceFilesTest {
     }
 
     @Test
+    fun `deleted store leaves neither main file nor backup`() {
+        val directory = temporaryFolder.newFolder("shared_prefs")
+        File(directory, "vidikon_credentials.xml").writeText("main")
+        File(directory, "vidikon_credentials.xml.bak").writeText("backup")
+
+        assertTrue(deletePreferenceFiles(directory, "vidikon_credentials"))
+        assertFalse(File(directory, "vidikon_credentials.xml").exists())
+        assertFalse(File(directory, "vidikon_credentials.xml.bak").exists())
+    }
+
+    @Test
     fun `recognises only files of the given store`() {
         assertTrue(isPreferenceFile("vidikon_profiles.xml", "vidikon_profiles"))
         assertTrue(isPreferenceFile("vidikon_profiles.xml.bak", "vidikon_profiles"))

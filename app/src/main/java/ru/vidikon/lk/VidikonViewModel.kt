@@ -687,13 +687,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             // Пароль на сайте уже новый, но автоматический вход
                             // с ним не удался. Сохраняем новый пароль и
                             // возвращаемся на экран входа: прежнюю сессию
-                            // кабинет уже разорвал.
+                            // кабинет уже разорвал. Отмена после POST не должна
+                            // потерять уже записанный на сервере пароль.
                             val loginName = uiState.sessionLogin.orEmpty()
-                            withContext(Dispatchers.IO) {
+                            withContext(NonCancellable + Dispatchers.IO) {
                                 saveProfileAfterLogin(loginName, newPassword)
                             }
+                            if (!isCurrent(epoch)) return@launch
                             loseSession(result.message)
                         } else {
+                            if (!isCurrent(epoch)) return@launch
                             uiState = uiState.copy(
                                 loading = false,
                                 message = result.message,
@@ -887,9 +890,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         if (result.passwordChanged) {
                             // Пароль на сайте уже новый, но автоматический вход
                             // не удался. Сохраняем пароль и показываем экран
-                            // входа вместо мёртвой сессии.
+                            // входа вместо мёртвой сессии. Отмена корутины
+                            // не должна потерять уже сменённый пароль.
                             val loginName = uiState.sessionLogin.orEmpty()
-                            withContext(Dispatchers.IO) {
+                            withContext(NonCancellable + Dispatchers.IO) {
                                 saveProfileAfterLogin(loginName, newPassword)
                             }
                             loseSession(result.message)
@@ -2158,7 +2162,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, profileMessage = null)
         viewModelScope.launch {
             val state = withContext(Dispatchers.IO) { profileStore.load() }
-            if (!isCurrent(epoch)) return@launch
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2175,7 +2182,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 uiState = uiState.copy(profileBusy = false)
                 return@launch
             }
-            if (!isCurrent(epoch)) return@launch
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             startProfileSession(target, silent = silent)
         }
         return true
@@ -2201,7 +2211,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, profileMessage = null)
         viewModelScope.launch {
             val state = withContext(Dispatchers.IO) { profileStore.load() }
-            if (!isCurrent(epoch)) return@launch
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2235,7 +2248,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 login = cleanLogin,
                 password = password,
             )
-            if (!isCurrent(epoch)) return@launch
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             startAddSession(temporary)
         }
     }
@@ -2260,7 +2276,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, message = null, profileMessage = null)
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { profileStore.load() }
-            if (!isCurrent(epoch)) return@launch
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             if (loaded == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2293,7 +2312,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
             // Удаляем активный профиль: старая сессия должна быть остановлена,
             // чтобы её запросы не применились к новому абоненту.
-            if (!isCurrent(epoch)) return@launch
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             restartSessionScope()
             val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }
             if (state == null || state.profiles.any { it.id == id }) {
@@ -2546,7 +2568,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
                 profileStore.state()
             }
-        } ?: return
+        } ?: run {
+            // Wipe уже начался: временный клиент не должен остаться залогиненным,
+            // а экран — в profileBusy до перезапуска.
+            next.logout()
+            uiState = uiState.copy(
+                loading = false,
+                profileBusy = false,
+            )
+            return
+        }
         if (saved.activeFor(target.login) == null) {
             // Не подменяем текущую сессию, если активный профиль не записался.
             next.logout()
