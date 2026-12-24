@@ -46,6 +46,11 @@ class Wave4AuditTest {
         assertTrue(shouldApplyNonCancellableResult(epochCurrent = true, wipeActive = false))
         assertFalse(shouldClearPendingAfterCredit(epochCurrent = false, shown = true))
         assertTrue(shouldClearPendingAfterCredit(epochCurrent = true, shown = true))
+        assertFalse(shouldPublishPaymentGateway(epochCurrent = false, wipeActive = false))
+        assertFalse(shouldPublishPaymentGateway(epochCurrent = true, wipeActive = true))
+        assertTrue(shouldPublishPaymentGateway(epochCurrent = true, wipeActive = false))
+        assertFalse(shouldRememberPendingPayment(wipeActive = true))
+        assertTrue(shouldRememberPendingPayment(wipeActive = false))
     }
 
     @Test
