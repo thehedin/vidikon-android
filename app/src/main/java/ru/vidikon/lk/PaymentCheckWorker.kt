@@ -220,9 +220,6 @@ class PaymentCheckWorker(
          */
         private val CHECK_DELAYS_MINUTES = intArrayOf(5, 15, 30, 60, 120, 240, 480, 1440, 4320)
 
-        /** Срок жизни заявки: дольше платить обычно не зачисляют. */
-        private const val PENDING_TTL_MS = 72L * 60 * 60 * 1000
-
         /** Лимит ключей платежей — как в VidikonSyncWorker. */
         private const val MAX_PAYMENT_KEYS_LIMIT = 500
 
@@ -377,7 +374,7 @@ internal fun pendingHoldCandidate(
     )?.second
 }
 
-internal fun pendingPaymentExpired(startedAt: Long, now: Long, ttlMs: Long = 72L * 60 * 60 * 1000): Boolean =
+internal fun pendingPaymentExpired(startedAt: Long, now: Long, ttlMs: Long = PAYMENT_PENDING_TTL_MS): Boolean =
     startedAt != 0L && now - startedAt >= ttlMs
 
 /** Текущая история в том же окне, что и лимит seen. */
