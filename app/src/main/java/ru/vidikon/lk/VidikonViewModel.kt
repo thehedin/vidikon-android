@@ -745,8 +745,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // Логин фиксируем до launch: к концу NonCancellable sessionLogin уже
         // может принадлежать другой сессии.
         val loginName = uiState.sessionLogin.orEmpty()
+        // loading синхронно: иначе повторный тап проходит проверку до первого
+        // кадра корутины и отправляет смену пароля второй раз.
+        uiState = uiState.copy(loading = true, message = null)
         sessionScope.launch {
-            uiState = uiState.copy(loading = true, message = null)
             try {
                 // POST смены пароля нельзя бросать отменой: сайт уже мог принять
                 // новый пароль, а профиль ещё не записан.
@@ -846,8 +848,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // уведомление снова откроет того же абонента и снова потребует смену.
         uiState = uiState.copy(notificationOpenPending = false)
         val epoch = sessionEpoch
+        // Как и при смене пароля: busy до launch, иначе второй тап стартует
+        // ещё один вход со старым паролем.
+        uiState = uiState.copy(loading = true, message = null)
         sessionScope.launch {
-            uiState = uiState.copy(loading = true, message = null)
             try {
                 val continued = repository.continueWithCurrentPassword()
                 if (continued is LoginResult.Success) {
@@ -900,12 +904,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     fun openPasswordChange() {
         if (isSessionBusy()) return
+        // Busy до launch: повторный тап иначе запускает вторую загрузку формы.
+        uiState = uiState.copy(
+            passwordChangeBusy = true,
+            passwordChangeMessage = null,
+            passwordChangeForm = null,
+        )
         sessionScope.launch {
-            uiState = uiState.copy(
-                passwordChangeBusy = true,
-                passwordChangeMessage = null,
-                passwordChangeForm = null,
-            )
             try {
                 val form = readSession { repository.passwordChangeForm() }
                 uiState = uiState.copy(passwordChangeBusy = false, passwordChangeForm = form)
@@ -938,8 +943,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         }
         val epoch = sessionEpoch
         val loginName = uiState.sessionLogin.orEmpty()
+        // Busy до launch: кнопка ещё enabled, пока корутина не стартовала.
+        uiState = uiState.copy(passwordChangeBusy = true, passwordChangeMessage = null)
         sessionScope.launch {
-            uiState = uiState.copy(passwordChangeBusy = true, passwordChangeMessage = null)
             try {
                 when (
                     val result = withContext(NonCancellable) {

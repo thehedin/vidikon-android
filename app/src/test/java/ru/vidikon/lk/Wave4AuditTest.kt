@@ -306,6 +306,30 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun passwordMutationsSetBusyBeforeLaunch() {
+        // Иначе второй тап проходит проверку busy до первого кадра корутины
+        // и повторно отправляет необратимую смену пароля.
+        val source = viewModelSource()
+        assertBusySetBeforeLaunch(source, "fun changePassword(", "loading = true")
+        assertBusySetBeforeLaunch(source, "fun skipPasswordChange(", "loading = true")
+        // Ветка «продолжить со старым паролем» — второй launch: busy первой
+        // ветки не должен маскировать отсутствие синхронной установки здесь.
+        val skip = functionBody(source, "fun skipPasswordChange(")
+        val continueAt = skip.indexOf("continueWithCurrentPassword")
+        val continueLaunch = skip.lastIndexOf("sessionScope.launch", continueAt)
+        val continueWindow = skip.substring(
+            skip.indexOf("notificationOpenPending = false"),
+            continueLaunch,
+        )
+        assertTrue(
+            "skipPasswordChange должен ставить loading = true до продолжения со старым паролем",
+            continueWindow.contains("loading = true"),
+        )
+        assertBusySetBeforeLaunch(source, "fun openPasswordChange()", "passwordChangeBusy = true")
+        assertBusySetBeforeLaunch(source, "fun changePasswordInSession(", "passwordChangeBusy = true")
+    }
+
+    @Test
     fun newsNotificationDoesNotRepeatTitleInBody() {
         val single = newsNotificationParts("Короткий заголовок")
         assertEquals("Короткий заголовок", single.first)
@@ -316,4 +340,42 @@ class Wave4AuditTest {
         assertEquals("Текст новости", multi.second)
         assertFalse(multi.second.contains(multi.first))
     }
+}
+
+private fun viewModelSource(): String {
+    val candidates = listOf(
+        java.io.File("src/main/java/ru/vidikon/lk/VidikonViewModel.kt"),
+        java.io.File("app/src/main/java/ru/vidikon/lk/VidikonViewModel.kt"),
+    )
+    val file = candidates.firstOrNull { it.isFile }
+        ?: error("Не найден VidikonViewModel.kt, cwd=${java.io.File(".").canonicalPath}")
+    return file.readText()
+}
+
+private fun functionBody(source: String, signature: String): String {
+    val start = source.indexOf(signature)
+    check(start >= 0) { "Нет $signature" }
+    val nextFun = listOf(
+        source.indexOf("\n    fun ", start + signature.length),
+        source.indexOf("\n    private fun ", start + signature.length),
+    ).filter { it >= 0 }.minOrNull() ?: source.length
+    return source.substring(start, nextFun)
+}
+
+private fun assertBusySetBeforeLaunch(source: String, signature: String, busyMarker: String) {
+    val body = functionBody(source, signature)
+    var from = 0
+    var launches = 0
+    while (true) {
+        val launch = body.indexOf("sessionScope.launch", from)
+        if (launch < 0) break
+        launches++
+        val window = body.substring(from, launch)
+        assertTrue(
+            "$signature должен ставить $busyMarker до sessionScope.launch",
+            window.contains(busyMarker),
+        )
+        from = launch + "sessionScope.launch".length
+    }
+    assertTrue("$signature должен запускать sessionScope.launch", launches > 0)
 }
