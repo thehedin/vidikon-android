@@ -66,6 +66,45 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun passwordSkipAbandonsDeepLinkUnlessBusyOrMissingCredentials() {
+        assertFalse(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = true,
+                hasSessionBackup = true,
+                login = "user",
+                password = "secret",
+            ),
+        )
+        assertFalse(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = false,
+                hasSessionBackup = false,
+                login = "",
+                password = "secret",
+            ),
+        )
+        assertTrue(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = false,
+                hasSessionBackup = true,
+                login = "",
+                password = "",
+            ),
+        )
+        assertTrue(
+            shouldAbandonNotificationOpenOnPasswordSkip(
+                loading = false,
+                hasSessionBackup = false,
+                login = "user",
+                password = "secret",
+            ),
+        )
+        assertFalse(shouldClearNotificationOpenAfterSessionRestore(backupPresent = false, profilesRead = true))
+        assertFalse(shouldClearNotificationOpenAfterSessionRestore(backupPresent = true, profilesRead = false))
+        assertTrue(shouldClearNotificationOpenAfterSessionRestore(backupPresent = true, profilesRead = true))
+    }
+
+    @Test
     fun unparsedRentDoesNotClaimInsufficientFunds() {
         assertFalse(shouldNotifyInsufficientFunds(unparsedRent = true))
         assertTrue(shouldNotifyInsufficientFunds(unparsedRent = false))
