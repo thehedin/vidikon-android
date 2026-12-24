@@ -1,5 +1,6 @@
 package ru.vidikon.lk.data
 
+import kotlinx.coroutines.runBlocking
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
@@ -59,16 +60,18 @@ class CabinetNetworkFixTest {
 
         for (code in listOf(401, 403)) {
             val error = client.httpErrorForTest(code, html, url)
-            assertTrue(error is SessionExpiredException)
-            val expired = error as SessionExpiredException
-            assertEquals(html, expired.unauthorizedHtml)
-            assertEquals(url, expired.unauthorizedUrl)
+            assertTrue(error is PasswordChangeRequiredException)
+            val requiredError = error as PasswordChangeRequiredException
+            assertEquals(html, requiredError.unauthorizedHtml)
+            assertEquals(url, requiredError.unauthorizedUrl)
 
-            val result = client.passwordChangeResultFromUnauthorizedForTest(
-                expired,
-                login = "demo-login",
-                csrf = "fallback-csrf",
-            )
+            val result = runBlocking {
+                client.passwordChangeRequiredFromLoginForTest(
+                    requiredError,
+                    login = "demo-login",
+                    csrf = "fallback-csrf",
+                )
+            }
             assertTrue(result is LoginResult.PasswordChangeRequired)
             val required = result as LoginResult.PasswordChangeRequired
             assertEquals("/api.php?r=password/settings", required.form?.action)
@@ -84,16 +87,21 @@ class CabinetNetworkFixTest {
         val url = "https://cabinet.vidikon.tv/api.php?r=site/login"
         val error = client.httpErrorForTest(401, html, url)
         assertTrue(error is SessionExpiredException)
-        val expired = error as SessionExpiredException
-        assertNull(expired.unauthorizedHtml)
-        assertNull(
-            client.passwordChangeResultFromUnauthorizedForTest(
-                expired,
-                login = "demo-login",
-                csrf = "fallback-csrf",
-            ),
-        )
+        assertFalse(error is PasswordChangeRequiredException)
         assertEquals(0, client.pendingCountForTest())
+    }
+
+    @Test
+    fun loginSuccessClearsPendingPasswordTokens() {
+        val client = CabinetClient()
+        client.rememberPendingForTest(
+            "token",
+            PendingChange("login", "/password", "old-csrf", "r", "yt0", "save"),
+        )
+        assertEquals(1, client.pendingCountForTest())
+        client.clearPendingOnSuccessForTest()
+        assertEquals(0, client.pendingCountForTest())
+        assertNull(client.pendingCsrfForTest("token"))
     }
 
     @Test
