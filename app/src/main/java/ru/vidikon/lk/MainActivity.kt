@@ -2170,6 +2170,15 @@ fun HomeScreen(
             Column(
                 modifier = Modifier.fillMaxSize(),
             ) {
+                // Название вкладки для синей шапки: то же, что раньше было в контенте.
+                val title = when (tab) {
+                    HomeTab.Balance -> stringResource(R.string.balance_title)
+                    HomeTab.Payments -> stringResource(R.string.payments_title)
+                    HomeTab.Services -> stringResource(R.string.services_title)
+                    HomeTab.Notifications -> stringResource(R.string.notifications_title)
+                    HomeTab.Support -> stringResource(R.string.support_title)
+                    HomeTab.Security -> stringResource(R.string.security_title)
+                }
                 HomeHeader(
                     showProfileActions = subScreen == null && tab == HomeTab.Balance,
                     profileCount = state.savedProfiles.size,
@@ -2179,6 +2188,8 @@ fun HomeScreen(
                         state.passwordChangeBusy || state.voluntaryBusy ||
                         state.tariffChangeBusy || state.tariffListBusy,
                     subScreenTitle = subScreen?.let { homeSubScreenTitle(it, state) },
+                    // Баланс и подэкраны шапку не меняют; на остальных вкладках — название слева.
+                    tabTitle = if (subScreen == null && tab != HomeTab.Balance) title else null,
                     onBack = closeSubScreen,
                     onAddProfile = {
                         profilePanelOpen = false
@@ -2346,7 +2357,11 @@ fun HomeScreen(
                     HomeTab.Support -> stringResource(R.string.support_title)
                     HomeTab.Security -> stringResource(R.string.security_title)
                 }
-                Text(text = title, style = MaterialTheme.typography.headlineSmall)
+                // Дубль заголовка оставляем только на Балансе: на остальных
+                // вкладках название уже стоит в синей шапке.
+                if (animatedTab == HomeTab.Balance) {
+                    Text(text = title, style = MaterialTheme.typography.headlineSmall)
+                }
 
                 when (animatedTab) {
                     HomeTab.Balance -> if (state.savedProfiles.size >= 2) {
@@ -2759,6 +2774,7 @@ private fun HomeHeader(
     panelOpen: Boolean,
     busy: Boolean,
     subScreenTitle: String?,
+    tabTitle: String? = null,
     onBack: () -> Unit,
     onAddProfile: () -> Unit,
     onTogglePanel: () -> Unit,
@@ -2893,7 +2909,22 @@ private fun HomeHeader(
                     HomeHeaderLogout(busy = busy, onLogout = onLogout, colors = headerButtonColors)
                 }
             } else {
-                Spacer(modifier = Modifier.weight(1f))
+                // Название вкладки слева; weight и Ellipsis не дают длинному
+                // «Тарифы и услуги» вытолкнуть «Выйти» за край шапки.
+                if (tabTitle != null) {
+                    Text(
+                        text = tabTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = onHeader,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
                 HomeHeaderLogout(busy = busy, onLogout = onLogout, colors = headerButtonColors)
             }
         }
