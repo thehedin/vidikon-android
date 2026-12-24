@@ -30,7 +30,14 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-class SessionExpiredException : Exception("Сессия кабинета истекла")
+class SessionExpiredException(
+    /**
+     * Тело и адрес ответа 401/403, если кабинет вернул страницу смены пароля.
+     * Вход по этим полям отличает требование смены пароля от неверных данных.
+     */
+    val unauthorizedHtml: String? = null,
+    val unauthorizedUrl: String? = null,
+) : Exception("Сессия кабинета истекла")
 class PasswordChangeRequiredException :
     Exception("Кабинет требует смены пароля перед входом")
 
@@ -223,7 +230,7 @@ class CabinetClient {
     private suspend fun loginLocked(login: String, password: String): LoginResult {
         // Поколение фиксируем до сети: параллельный clearSession() не должен
         // отдать наружу успех входа, чьи cookie уже стёр выход.
-        val startedEpoch = sessionEpoch.current()
+        var startedEpoch = sessionEpoch.current()
         // Cookie старой сессии не стираем заранее: при сетевом сбое
         // reauthenticate должен оставить текущую сессию рабочей. Кэш
         // кабинета от прежней сессии недействителен в любом случае.
@@ -236,9 +243,11 @@ class CabinetClient {
         // вход нужным логином. Чистим сессию только после удачного запроса,
         // чтобы сетевой сбой не оставил текущую сессию без cookie.
         if (csrf == null || !looksLikeLogin(start)) {
-            // Свой сброс перед повторным открытием формы не bump'ает эпоху:
-            // иначе вход сам себе выглядел бы как параллельный logout.
-            clearSessionCookies()
+            // Сброс без нового поколения оставлял in-flight ответы прежней
+            // сессии: они записывали cookie обратно, и POST логина уходил
+            // уже со смешанными cookie. Своё поколение обновляем, иначе
+            // вход принял бы собственный сброс за параллельный logout.
+            startedEpoch = resetCookiesForFreshLogin()
             start = fetch("/")
             csrf = csrfFrom(start.html)
         }
@@ -263,6 +272,10 @@ class CabinetClient {
                 referer = "$BASE_URL/",
             )
         } catch (exception: SessionExpiredException) {
+            // 401/403 страницы смены пароля — не отказ в учётных данных:
+            // кабинет уже принял логин и требует задать новый пароль.
+            passwordChangeResultFromUnauthorized(exception, login, csrf, startedEpoch)
+                ?.let { return it }
             // Кабинет отвечает 401 на неверные данные, а 401 со страницей
             // входа общий разбор считает истёкшей сессией. На форме входа
             // это именно неверный логин/пароль.
@@ -314,6 +327,10 @@ class CabinetClient {
             }
             return LoginResult.PasswordChangeRequired(pendingToken, form)
         } catch (exception: SessionExpiredException) {
+            // После принятого логина 401/403 формы смены пароля нельзя
+            // выдавать за неверный логин: сессия есть, кабинет ждёт новый пароль.
+            passwordChangeResultFromUnauthorized(exception, login, csrf, startedEpoch)
+                ?.let { return it }
             // Мы только что отправили форму входа: если кабинет всё равно
             // показывает страницу входа, учётные данные не приняты. «Сессия
             // истекла» сразу после логина только путает пользователя.
@@ -848,8 +865,9 @@ class CabinetClient {
         val page = fetch(url.toString())
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
-        // Успех только по положительному маркеру: отсутствие кнопки и
-        // ошибка в .page-message раньше давали ложное «запланировано».
+        // Успех только по положительному маркеру: возврат к списку учёток,
+        // отсутствие кнопки и ошибка в .page-message раньше давали ложное
+        // «запланировано».
         if (!tariffChangeSucceeded(page.html, page.url)) {
             throw IllegalStateException(
                 tariffChangeFailureText(page.html) ?: "Не удалось запланировать смену тарифа",
@@ -1063,6 +1081,43 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         agreementId = null
     }
 
+    /**
+     * Готовит чистое хранилище cookie перед повторным открытием формы входа.
+     * Поколение поднимаем вместе с очисткой: иначе ответ запроса, начатого
+     * ещё со старой сессией, запишет cookie обратно уже после сброса.
+     */
+    private fun resetCookiesForFreshLogin(): Int {
+        sessionEpoch.bump()
+        clearSessionCookies()
+        return sessionEpoch.current()
+    }
+
+    /**
+     * 401/403 со страницей смены пароля во время входа: разбираем форму из
+     * тела ответа и не мапим отказ в «Неверный логин или пароль».
+     */
+    private fun passwordChangeResultFromUnauthorized(
+        exception: SessionExpiredException,
+        login: String,
+        csrf: String,
+        startedEpoch: Int,
+    ): LoginResult? {
+        val html = exception.unauthorizedHtml ?: return null
+        val url = exception.unauthorizedUrl ?: return null
+        if (!looksLikePasswordChange(Page(html, url))) return null
+        val token = csrfFrom(html) ?: csrf
+        val pending = parsePasswordForm(html, login, token)
+            ?: fallbackPasswordForm(login, token)
+            ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
+        val pendingToken = UUID.randomUUID().toString()
+        pendingChanges[pendingToken] = pending.second
+        if (!sessionEpoch.isCurrent(startedEpoch)) {
+            clearSessionCookies()
+            return LoginResult.Failure("Сессия кабинета сброшена")
+        }
+        return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
+    }
+
     /** Для тестов: текущее поколение cookie-сессии. */
     internal fun sessionEpochForTest(): Int = sessionEpoch.current()
 
@@ -1079,6 +1134,22 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     internal fun cookieCountForTest(): Int = synchronized(cookieStore) {
         cookieStore.values.sumOf { it.size }
     }
+
+    internal fun resetCookiesForFreshLoginForTest(): Int = resetCookiesForFreshLogin()
+
+    internal fun httpErrorForTest(code: Int, html: String, url: String): Exception =
+        httpError(code, html, url)
+
+    internal fun passwordChangeResultFromUnauthorizedForTest(
+        exception: SessionExpiredException,
+        login: String,
+        csrf: String,
+    ): LoginResult? = passwordChangeResultFromUnauthorized(
+        exception,
+        login,
+        csrf,
+        sessionEpoch.current(),
+    )
 
     internal fun rememberDashboardForTest(started: Int, dashboard: Dashboard) {
         if (sessionEpoch.isCurrent(started)) cachedDashboard = dashboard
@@ -1308,7 +1379,11 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         // если кабинет действительно вернул страницу входа/смены пароля.
         401, 403 -> {
             val page = Page(html, url)
-            if (looksLikeLogin(page) || looksLikePasswordChange(page)) {
+            if (looksLikePasswordChange(page)) {
+                // Страницу и адрес сохраняем: вход не должен превратить
+                // требование смены пароля в «Неверный логин или пароль».
+                SessionExpiredException(html, url)
+            } else if (looksLikeLogin(page)) {
                 SessionExpiredException()
             } else {
                 IOException(
@@ -1727,8 +1802,8 @@ internal fun parseAccountMeta(html: String): AccountMeta {
 }
 
 /**
- * Успех смены тарифа: положительный маркер или возврат к списку учёток.
- * Ошибка в .page-message без маркера больше не считается «запланировано».
+ * Успех смены тарифа только по положительному маркеру.
+ * Возврат к списку учёток step=1 и явное «тариф не изменён» успехом не считаются.
  */
 internal fun tariffChangeSucceeded(html: String, url: String): Boolean {
     val client = CabinetClient()
@@ -1737,11 +1812,7 @@ internal fun tariffChangeSucceeded(html: String, url: String): Boolean {
     if (errorText(html) != null) return false
     if (tariffChangeFailureText(html) != null && !tariffChangeSuccessText(html)) return false
     if (looksLikeLogin(Page(html, url))) return false
-    if (tariffChangeSuccessText(html)) return true
-    val onTariffFlow = url.contains("tariffChanging", ignoreCase = true) ||
-        html.contains("tariffChanging", ignoreCase = true)
-    if (onTariffFlow && client.parseTariffChangeAccounts(html).isNotEmpty()) return true
-    return false
+    return tariffChangeSuccessText(html)
 }
 
 internal fun tariffChangeFailureText(html: String): String? {
@@ -1755,7 +1826,8 @@ internal fun tariffChangeFailureText(html: String): String? {
         lower.contains("не удалось") ||
         lower.contains("ошиб") ||
         lower.contains("невозмож") ||
-        lower.contains("нельзя")
+        lower.contains("нельзя") ||
+        tariffChangeNegated(lower)
     ) {
         text
     } else {
@@ -1763,12 +1835,21 @@ internal fun tariffChangeFailureText(html: String): String? {
     }
 }
 
+/** «Тариф не изменён» содержит «изменен», но это отказ, а не успех. */
+private fun tariffChangeNegated(lower: String): Boolean =
+    lower.contains("не изменен") ||
+        lower.contains("не изменён") ||
+        lower.contains("не сменен") ||
+        lower.contains("не сменён") ||
+        lower.contains("не запланирован")
+
 private fun tariffChangeSuccessText(html: String): Boolean {
     val nodes = Jsoup.parse(html).select(".alert-success, .alert, .page-message")
     return nodes.any { node ->
         val text = normalizeAlert(node.text()).lowercase()
         if (text.isEmpty()) return@any false
         if (text.contains("не удалось") || text.contains("ошиб")) return@any false
+        if (tariffChangeNegated(text)) return@any false
         val aboutTariff = text.contains("тариф")
         val done = text.contains("запланирован") ||
             text.contains("изменен") ||
