@@ -30,16 +30,15 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-class SessionExpiredException(
+class SessionExpiredException : Exception("Сессия кабинета истекла")
+class PasswordChangeRequiredException(
     /**
      * Тело и адрес ответа 401/403, если кабинет вернул страницу смены пароля.
-     * Вход по этим полям отличает требование смены пароля от неверных данных.
+     * Вход по этим полям открывает форму, а не «Неверный логин или пароль».
      */
     val unauthorizedHtml: String? = null,
     val unauthorizedUrl: String? = null,
-) : Exception("Сессия кабинета истекла")
-class PasswordChangeRequiredException :
-    Exception("Кабинет требует смены пароля перед входом")
+) : Exception("Кабинет требует смены пароля перед входом")
 
 private const val BASE_URL = "https://cabinet.vidikon.tv"
 private const val BASE_HOST = "cabinet.vidikon.tv"
@@ -284,11 +283,11 @@ class CabinetClient {
                 ),
                 referer = "$BASE_URL/",
             )
-        } catch (exception: SessionExpiredException) {
+        } catch (exception: PasswordChangeRequiredException) {
             // 401/403 страницы смены пароля — не отказ в учётных данных:
             // кабинет уже принял логин и требует задать новый пароль.
-            passwordChangeResultFromUnauthorized(exception, login, csrf, startedEpoch)
-                ?.let { return it }
+            return passwordChangeRequiredFromLogin(exception, login, csrf, startedEpoch)
+        } catch (exception: SessionExpiredException) {
             // Кабинет отвечает 401 на неверные данные, а 401 со страницей
             // входа общий разбор считает истёкшей сессией. На форме входа
             // это именно неверный логин/пароль.
@@ -342,11 +341,11 @@ class CabinetClient {
                 return LoginResult.Failure("Сессия кабинета сброшена")
             }
             return LoginResult.PasswordChangeRequired(pendingToken, form)
-        } catch (exception: SessionExpiredException) {
+        } catch (exception: PasswordChangeRequiredException) {
             // После принятого логина 401/403 формы смены пароля нельзя
             // выдавать за неверный логин: сессия есть, кабинет ждёт новый пароль.
-            passwordChangeResultFromUnauthorized(exception, login, csrf, startedEpoch)
-                ?.let { return it }
+            return passwordChangeRequiredFromLogin(exception, login, csrf, startedEpoch)
+        } catch (exception: SessionExpiredException) {
             // Мы только что отправили форму входа: если кабинет всё равно
             // показывает страницу входа, учётные данные не приняты. «Сессия
             // истекла» сразу после логина только путает пользователя.
@@ -356,6 +355,8 @@ class CabinetClient {
             clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
+        // Успешный вход закрывает прежние токены смены пароля этой сессии.
+        clearPendingChanges()
         cachedDashboard = dashboard
         return LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
     }
@@ -409,13 +410,15 @@ class CabinetClient {
             // страницу входа. Явно выходим (login() очищает cookie) и входим
             // заново уже с новым паролем. Это подтверждает смену и даёт рабочую
             // сессию, а не мёртвую.
-            return loginAfterPasswordChange(
+            val verified = loginAfterPasswordChange(
                 loginName = pending.login,
                 newPassword = newPassword,
                 currentPassword = currentPassword,
                 alreadyLocked = true,
                 startedEpoch = startedEpoch,
-            ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
+            )
+            restorePendingOnFailure(verified, pendingToken, pending)
+            return verified
         }
         // Валидация не прошла: кабинет снова показывает ту же форму.
         // Не пытаемся входить новым паролем — иначе пользователь увидит
@@ -439,32 +442,35 @@ class CabinetClient {
         }
         // Ответ не форма и не страница входа: успех не доказан. Проверяем
         // новый пароль повторным входом.
-        return loginAfterPasswordChange(
+        val verified = loginAfterPasswordChange(
             loginName = pending.login,
             newPassword = newPassword,
             currentPassword = currentPassword,
             alreadyLocked = true,
             startedEpoch = startedEpoch,
-        ).also { result -> restorePendingOnFailure(result, pendingToken, pending) }
+        )
+        restorePendingOnFailure(verified, pendingToken, pending)
+        return verified
     }
 
-/**
- * Токен смены пароля теряется, когда проверка нового пароля выполняется
- * через attemptLogin → login(): тот очищает сессию вместе с pendingChanges.
- * Восстанавливать токен нужно только когда пароль НЕ подтверждён и НЕ сменён
- * (`passwordChanged = false`): при passwordChanged = true прежняя сессия и
- * форма уже бесполезны, а при успехе токен очищается самим login().
- */
-    /** Восстанавливает токен, если пароль подтвердить не удалось. */
-    private fun restorePendingOnFailure(
-    result: LoginResult,
-    pendingToken: String,
-    pending: PendingChange,
-) {
-    if (shouldRestorePendingChange(result)) {
-        rememberPending(pendingToken, pending)
+    /**
+     * Токен смены пароля теряется, когда проверка нового пароля выполняется
+     * через attemptLogin → login(): тот очищает сессию вместе с pendingChanges.
+     * Прежний CSRF после повторного входа уже недействителен: форму
+     * перечитываем, а если это не удалось — токен не восстанавливаем.
+     */
+    private suspend fun restorePendingOnFailure(
+        result: LoginResult,
+        pendingToken: String,
+        pending: PendingChange,
+    ) {
+        if (!shouldRestorePendingChange(result)) return
+        val refreshed = pendingChangeFromRefreshedForm(
+            previous = pending,
+            refreshed = runCatching { passwordChangeForm() }.getOrNull(),
+        ) ?: return
+        rememberPending(pendingToken, refreshed)
     }
-}
 
     /**
      * Повторный вход после смены пароля — единственное доказательство того,
@@ -1130,23 +1136,31 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     private fun pendingChange(token: String): PendingChange? =
         synchronized(sessionLock) { pendingChanges[token] }
 
+    private fun clearPendingChanges() {
+        synchronized(sessionLock) { pendingChanges.clear() }
+    }
+
     /**
      * 401/403 со страницей смены пароля во время входа: разбираем форму из
      * тела ответа и не мапим отказ в «Неверный логин или пароль».
      */
-    private fun passwordChangeResultFromUnauthorized(
-        exception: SessionExpiredException,
+    private suspend fun passwordChangeRequiredFromLogin(
+        exception: PasswordChangeRequiredException,
         login: String,
         csrf: String,
         startedEpoch: Int,
-    ): LoginResult? {
-        val html = exception.unauthorizedHtml ?: return null
-        val url = exception.unauthorizedUrl ?: return null
-        if (!looksLikePasswordChange(Page(html, url))) return null
-        val token = csrfFrom(html) ?: csrf
-        val pending = parsePasswordForm(html, login, token)
-            ?: fallbackPasswordForm(login, token)
-            ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
+    ): LoginResult {
+        val html = exception.unauthorizedHtml
+        val url = exception.unauthorizedUrl
+        val pending = if (html != null && url != null && looksLikePasswordChange(Page(html, url))) {
+            val token = csrfFrom(html) ?: csrf
+            parsePasswordForm(html, login, token) ?: fallbackPasswordForm(login, token)
+        } else {
+            val form = runCatching { passwordChangeForm() }.getOrNull()
+            form?.let {
+                it to PendingChange(login, it.action, it.csrf, it.r, it.submitName, it.submitValue)
+            }
+        } ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
         val pendingToken = UUID.randomUUID().toString()
         rememberPending(pendingToken, pending.second)
         if (!sessionEpoch.isCurrent(startedEpoch)) {
@@ -1184,16 +1198,22 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     internal fun httpErrorForTest(code: Int, html: String, url: String): Exception =
         httpError(code, html, url)
 
-    internal fun passwordChangeResultFromUnauthorizedForTest(
-        exception: SessionExpiredException,
+    internal suspend fun passwordChangeRequiredFromLoginForTest(
+        exception: PasswordChangeRequiredException,
         login: String,
         csrf: String,
-    ): LoginResult? = passwordChangeResultFromUnauthorized(
+    ): LoginResult = passwordChangeRequiredFromLogin(
         exception,
         login,
         csrf,
         sessionEpoch.current(),
     )
+
+    internal fun clearPendingOnSuccessForTest() {
+        clearPendingChanges()
+    }
+
+    internal fun pendingCsrfForTest(token: String): String? = pendingChange(token)?.csrf
 
     internal fun rememberDashboardForTest(started: Int, dashboard: Dashboard) {
         if (sessionEpoch.isCurrent(started)) cachedDashboard = dashboard
@@ -1426,7 +1446,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
             if (looksLikePasswordChange(page)) {
                 // Страницу и адрес сохраняем: вход не должен превратить
                 // требование смены пароля в «Неверный логин или пароль».
-                SessionExpiredException(html, url)
+                PasswordChangeRequiredException(html, url)
             } else if (looksLikeLogin(page)) {
                 SessionExpiredException()
             } else {
@@ -2089,3 +2109,23 @@ private fun fallbackPasswordForm(
  */
 internal fun shouldRestorePendingChange(result: LoginResult): Boolean =
     result is LoginResult.Failure && !result.passwordChanged
+
+/**
+ * После неудачного подтверждения пароля нельзя возвращать CSRF прошлой
+ * сессии: login() уже сменил cookie. Без свежей формы токен не восстанавливаем.
+ */
+internal fun pendingChangeFromRefreshedForm(
+    previous: PendingChange,
+    refreshed: PasswordChangeForm?,
+): PendingChange? {
+    val form = refreshed ?: return null
+    val csrf = form.csrf.trim()
+    if (csrf.isEmpty()) return null
+    return previous.copy(
+        action = form.action,
+        csrf = csrf,
+        r = form.r,
+        submitName = form.submitName,
+        submitValue = form.submitValue,
+    )
+}

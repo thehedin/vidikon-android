@@ -1,5 +1,6 @@
 package ru.vidikon.lk.data
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,6 +59,37 @@ class PendingChangeRestoreTest {
                     pendingToken = "next",
                     form = null,
                 ),
+            ),
+        )
+    }
+
+    @Test
+    fun restoreUsesFreshCsrfAndDropsTokenWithoutForm() {
+        val previous = PendingChange(
+            login = "demo",
+            action = "/api.php?r=password/settings",
+            csrf = "old-session-csrf",
+            r = "password/settings",
+            submitName = "yt0",
+            submitValue = "Сменить",
+        )
+        val refreshed = pendingChangeFromRefreshedForm(
+            previous,
+            PasswordChangeForm(
+                action = "/api.php?r=password/settings",
+                csrf = "fresh-csrf",
+            ),
+        )
+        assertEquals("fresh-csrf", refreshed?.csrf)
+        assertEquals(
+            null,
+            pendingChangeFromRefreshedForm(previous, refreshed = null),
+        )
+        assertEquals(
+            null,
+            pendingChangeFromRefreshedForm(
+                previous,
+                PasswordChangeForm(action = "/password", csrf = "  "),
             ),
         )
     }
