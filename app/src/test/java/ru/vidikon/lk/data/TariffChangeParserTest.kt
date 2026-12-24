@@ -31,6 +31,20 @@ class TariffChangeParserTest {
     }
 
     @Test
+    fun parsesRelativeTariffHref() {
+        val html = """
+            <table><tr>
+              <td><a href="/api.php?r=internet/tariffChanging&amp;step=3&amp;params[2][vgid]=91001&amp;params[3][tarid]=801">Интернет-800</a></td>
+              <td>desc</td><td>800,00 руб.</td>
+            </tr></table>
+        """.trimIndent()
+        val options = client.parseTariffOptions(html)
+        assertEquals(1, options.size)
+        assertEquals("801", options[0].tarid)
+        assertEquals("801", tariffIdFromHref("/api.php?r=internet/tariffChanging&step=3&params[3][tarid]=801"))
+    }
+
+    @Test
     fun parsesTariffChangeInfo() {
         val info = client.parseTariffChangeInfo(TestFixtures.read("tariff_step3.html"))
         assertEquals("91001", info!!.vgid)
