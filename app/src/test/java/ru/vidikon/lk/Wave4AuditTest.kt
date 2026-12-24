@@ -49,6 +49,13 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun profileWriteAfterLoginRequiresSameEpochAndNoWipe() {
+        assertTrue(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 4, wipeActive = false))
+        assertFalse(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 5, wipeActive = false))
+        assertFalse(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 4, wipeActive = true))
+    }
+
+    @Test
     fun unparsedRentDoesNotClaimInsufficientFunds() {
         assertFalse(shouldNotifyInsufficientFunds(unparsedRent = true))
         assertTrue(shouldNotifyInsufficientFunds(unparsedRent = false))

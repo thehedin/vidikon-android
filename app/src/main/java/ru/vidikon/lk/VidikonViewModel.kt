@@ -575,7 +575,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             ProfileState(listOf(profile), profile.id)
                         } else {
                             withContext(Dispatchers.IO) {
-                                saveProfileAfterLogin(login, password)
+                                saveProfileAfterLogin(login, password, expectedEpoch = epoch)
                             }
                         }
                         if (!isCurrent(epoch)) return@launch
@@ -661,6 +661,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val epoch = sessionEpoch
+        // Логин фиксируем до launch: к концу NonCancellable sessionLogin уже
+        // может принадлежать другой сессии.
+        val loginName = uiState.sessionLogin.orEmpty()
         sessionScope.launch {
             uiState = uiState.copy(loading = true, message = null)
             try {
@@ -670,11 +673,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     repository.changePassword(pending, current, newPassword, confirm)
                 }) {
                     is LoginResult.Success -> {
-                        val loginName = uiState.sessionLogin.orEmpty()
                         val saved = withContext(NonCancellable + Dispatchers.IO) {
-                            saveProfileAfterLogin(loginName, newPassword)
+                            saveProfileAfterLogin(loginName, newPassword, expectedEpoch = epoch)
                         }
-                        if (!isCurrent(epoch)) return@launch
+                        // Проверка эпохи после NonCancellable — тоже вне отменяемой
+                        // корутины: иначе cancel после POST пропускает её.
+                        val epochStillCurrent = withContext(NonCancellable) { isCurrent(epoch) }
+                        if (!epochStillCurrent) return@launch
                         if (!applySessionSuccess(loginName, newPassword, result, saved)) {
                             // Пароль на сайте уже новый, а профиль сохранить или
                             // сделать активным не удалось. Сессия без профиля
@@ -691,14 +696,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             // возвращаемся на экран входа: прежнюю сессию
                             // кабинет уже разорвал. Отмена после POST не должна
                             // потерять уже записанный на сервере пароль.
-                            val loginName = uiState.sessionLogin.orEmpty()
                             withContext(NonCancellable + Dispatchers.IO) {
-                                saveProfileAfterLogin(loginName, newPassword)
+                                saveProfileAfterLogin(loginName, newPassword, expectedEpoch = epoch)
                             }
-                            if (!isCurrent(epoch)) return@launch
+                            val epochStillCurrent = withContext(NonCancellable) { isCurrent(epoch) }
+                            if (!epochStillCurrent) return@launch
                             loseSession(result.message)
                         } else {
-                            if (!isCurrent(epoch)) return@launch
+                            val epochStillCurrent = withContext(NonCancellable) { isCurrent(epoch) }
+                            if (!epochStillCurrent) return@launch
                             uiState = uiState.copy(
                                 loading = false,
                                 message = result.message,
@@ -755,13 +761,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             uiState = uiState.copy(message = "Нет сохранённых данных для входа")
             return
         }
+        val epoch = sessionEpoch
         sessionScope.launch {
             uiState = uiState.copy(loading = true, message = null)
             try {
                 val continued = repository.continueWithCurrentPassword()
                 if (continued is LoginResult.Success) {
                     val saved = withContext(Dispatchers.IO) {
-                        saveProfileAfterLogin(login, password)
+                        saveProfileAfterLogin(login, password, expectedEpoch = epoch)
                     }
                     if (!applySessionSuccess(login, password, continued, saved)) {
                         uiState = uiState.copy(
@@ -775,7 +782,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 when (val result = repository.login(login, password)) {
                     is LoginResult.Success -> {
                         val saved = withContext(Dispatchers.IO) {
-                            saveProfileAfterLogin(login, password)
+                            saveProfileAfterLogin(login, password, expectedEpoch = epoch)
                         }
                         applySessionSuccess(login, password, result, saved)
                     }
@@ -845,6 +852,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val epoch = sessionEpoch
+        val loginName = uiState.sessionLogin.orEmpty()
         sessionScope.launch {
             uiState = uiState.copy(passwordChangeBusy = true, passwordChangeMessage = null)
             try {
@@ -855,7 +863,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             currentPassword = current,
                             newPassword = newPassword,
                             confirmPassword = confirm,
-                            login = uiState.sessionLogin.orEmpty(),
+                            login = loginName,
                         )
                     }
                 ) {
@@ -863,11 +871,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         // Кабинет разорвал прежнюю сессию сразу после смены,
                         // поэтому клиент уже вышел и вошёл заново новым паролем.
                         // Сохраняем пароль в профиле и применяем новую сессию.
-                        val loginName = uiState.sessionLogin.orEmpty()
                         val saved = withContext(NonCancellable + Dispatchers.IO) {
-                            saveProfileAfterLogin(loginName, newPassword)
+                            saveProfileAfterLogin(loginName, newPassword, expectedEpoch = epoch)
                         }
-                        if (!shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())) {
+                        val epochStillCurrent = withContext(NonCancellable) {
+                            shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())
+                        }
+                        if (!epochStillCurrent) {
                             return@launch
                         }
                         if (!applySessionSuccess(loginName, newPassword, result.session, saved)) {
@@ -886,7 +896,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is PasswordChangeResult.Failure -> {
-                        if (!shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())) {
+                        val epochStillCurrent = withContext(NonCancellable) {
+                            shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())
+                        }
+                        if (!epochStillCurrent) {
                             return@launch
                         }
                         if (result.passwordChanged) {
@@ -894,10 +907,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             // не удался. Сохраняем пароль и показываем экран
                             // входа вместо мёртвой сессии. Отмена корутины
                             // не должна потерять уже сменённый пароль.
-                            val loginName = uiState.sessionLogin.orEmpty()
                             withContext(NonCancellable + Dispatchers.IO) {
-                                saveProfileAfterLogin(loginName, newPassword)
+                                saveProfileAfterLogin(loginName, newPassword, expectedEpoch = epoch)
                             }
+                            val stillCurrent = withContext(NonCancellable) { isCurrent(epoch) }
+                            if (!stillCurrent) return@launch
                             loseSession(result.message)
                         } else {
                             uiState = uiState.copy(
@@ -2430,7 +2444,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             when (val start = startSession(temporary)) {
                 is SessionStart.Ready -> {
                     val saved = withContext(Dispatchers.IO) {
-                        saveProfileAfterLogin(temporary.login, temporary.password)
+                        saveProfileAfterLogin(
+                            temporary.login,
+                            temporary.password,
+                            expectedEpoch = sessionEpoch,
+                        )
                     }
                     if (saved.activeFor(temporary.login) == null) {
                         // Профиль не сохранился: временный клиент не подменяет
@@ -2492,6 +2510,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             saveProfileAfterLogin(
                 login = target.login,
                 password = target.password,
+                expectedEpoch = sessionEpoch,
                 activate = backup == null,
             )
         }
@@ -2715,9 +2734,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun saveProfileAfterLogin(
         login: String,
         password: String,
+        expectedEpoch: Int,
         activate: Boolean = true,
     ): ProfileState = synchronized(wipeWriteLock) {
-        if (isWipeActive()) return@synchronized ProfileState()
+        // Эпоху и wipe проверяем под тем же lock, что и старт очистки:
+        // иначе запись успевает пройти между проверкой и сменой activeId.
+        if (!shouldWriteProfileAfterLogin(expectedEpoch, sessionEpoch, isWipeActive())) {
+            return@synchronized ProfileState()
+        }
         val state = profileStore.state()
         val normalized = ProfileRules.normalizeLogin(login)
         val existing = state.profiles.firstOrNull {
