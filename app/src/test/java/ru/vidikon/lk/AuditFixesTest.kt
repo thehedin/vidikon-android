@@ -53,6 +53,8 @@ class AuditFixesTest {
         val range = cabinetMonthRange(calendar)
         assertEquals("2026-01-01", range.first)
         assertEquals("2026-01-01", range.second)
+        assertEquals("2026-01", cabinetMonthKey(calendar))
+        assertTrue(range.first.startsWith(cabinetMonthKey(calendar)))
     }
 
     @Test
