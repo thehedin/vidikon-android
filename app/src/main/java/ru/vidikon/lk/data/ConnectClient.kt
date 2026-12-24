@@ -49,11 +49,21 @@ class ConnectClient(
         .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
         .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-        // https→http редирект не выполняем: данные не должны уйти открытым текстом.
+        // Формы неидемпотентны: повтор после обрыва мог бы отправить заявку дважды.
+        .retryOnConnectionFailure(false)
+        // Редирект не выполняем сами: чужой хост или http не должны получить тело формы.
+        .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor { chain ->
             ru.vidikon.lk.demo.DemoMode.intercept(chain.request())
                 ?: chain.proceed(chain.request())
+        }
+        .addInterceptor { chain ->
+            val url = chain.request().url
+            if (!connectRequestAllowed(url.scheme, url.host)) {
+                throw ConnectException("Сайт провайдера открыт по небезопасному адресу")
+            }
+            chain.proceed(chain.request())
         }
         .build(),
 ) {
@@ -351,3 +361,7 @@ class ConnectClient(
         }
     }
 }
+
+/** Запрос форм подключения только на https://vidikon.tv. */
+internal fun connectRequestAllowed(scheme: String, host: String): Boolean =
+    scheme.equals("https", ignoreCase = true) && host.equals("vidikon.tv", ignoreCase = true)
