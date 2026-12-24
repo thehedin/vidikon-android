@@ -119,6 +119,9 @@ class CabinetClient {
                     // путями (/ и /api) — разные cookie, их нельзя схлопывать.
                     fun key(cookie: Cookie): String =
                         "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                    // Cookie шлюза оплаты не смешиваем с кабинетом: jar общий,
+                    // а платёжный хост к сессии абонента не относится.
+                    if (!url.host.equals(BASE_HOST, ignoreCase = true)) return
                     // RFC 6265: ответ может ставить cookie только своему хосту
                     // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
                     val host = url.host.lowercase()
@@ -127,11 +130,13 @@ class CabinetClient {
                         host == domain || host.endsWith(".$domain")
                     }
                     if (accepted.isEmpty()) return
-                    val merged = cookieStore[url.host].orEmpty()
-                        .associateBy(::key)
-                        .toMutableMap()
-                    accepted.forEach { merged[key(it)] = it }
-                    cookieStore[url.host] = merged.values.toList()
+                    accepted.groupBy { it.domain.trimStart('.').lowercase() }.forEach { (domain, group) ->
+                        val merged = cookieStore[domain].orEmpty()
+                            .associateBy(::key)
+                            .toMutableMap()
+                        group.forEach { merged[key(it)] = it }
+                        cookieStore[domain] = merged.values.toList()
+                    }
                 }
             }
         }
@@ -148,10 +153,14 @@ class CabinetClient {
                     // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
                     // иначе хранилище растёт, а при скачке часов старое значение
                     // могло бы снова пройти фильтр expiresAt.
-                    val hosts = cookieStore.keys.toList()
-                    for (host in hosts) {
-                        val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
-                        if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+                    val domains = cookieStore.keys.toList()
+                    for (domain in domains) {
+                        val kept = cookieStore[domain].orEmpty().filter { it.expiresAt > now }
+                        if (kept.isEmpty()) cookieStore.remove(domain) else cookieStore[domain] = kept
+                    }
+                    // На платёжный шлюз cookie кабинета не отправляем.
+                    if (!url.host.equals(BASE_HOST, ignoreCase = true)) {
+                        return@synchronized emptyList()
                     }
                     cookieStore.values.flatten()
                         .filter { it.matches(url) && it.expiresAt > now }
