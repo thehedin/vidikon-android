@@ -22,5 +22,12 @@ keys/
 *.keystore
 keystore.properties
 
+# Временные и резервные копии, локальные логи
+*.bak
+*.orig
+*.log
+*~
+.kotlin/
+
 # macOS
 .DS_Store
