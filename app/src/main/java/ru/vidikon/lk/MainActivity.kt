@@ -608,10 +608,14 @@ fun VidikonApp(
         state.loading,
         state.profileBusy,
         state.notificationOpenPending,
+        state.autoLoggingIn,
+        state.wipePending,
+        state.profilesDamaged,
     ) {
         if (!state.notificationOpenPending || appLocked) return@LaunchedEffect
         if (state.pendingToken != null || !state.profilesLoaded) return@LaunchedEffect
         if (state.loading || state.profileBusy) return@LaunchedEffect
+        if (state.autoLoggingIn || state.wipePending || state.profilesDamaged) return@LaunchedEffect
         if (state.token == null) vm.loginForNotification()
     }
 

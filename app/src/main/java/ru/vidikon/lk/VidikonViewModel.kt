@@ -131,13 +131,19 @@ fun shouldStartNotificationLogin(
     profileBusy: Boolean,
     profilesLoaded: Boolean,
     hasActiveProfile: Boolean,
+    autoLoggingIn: Boolean = false,
+    wipePending: Boolean = false,
+    profilesDamaged: Boolean = false,
 ): Boolean = token == null &&
     !alreadyAttempted &&
     pendingToken == null &&
     !loading &&
     !profileBusy &&
     profilesLoaded &&
-    hasActiveProfile
+    hasActiveProfile &&
+    !autoLoggingIn &&
+    !wipePending &&
+    !profilesDamaged
 
 data class UiState(
     val loading: Boolean = false,
@@ -443,6 +449,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 profileBusy = current.profileBusy,
                 profilesLoaded = current.profilesLoaded,
                 hasActiveProfile = current.activeProfile != null,
+                autoLoggingIn = current.autoLoggingIn,
+                wipePending = current.wipePending,
+                profilesDamaged = current.profilesDamaged,
             )
         ) {
             return
@@ -559,14 +568,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // Флаг автовхода — синхронно, до launch: иначе между чтением профилей
         // и первым кадром корутины успевает отрисоваться стартовый флоу.
         val epoch = sessionEpoch
-        uiState = uiState.copy(autoLoggingIn = auto)
+        // loading тоже синхронно: иначе повторный login() проходит проверку
+        // до первого кадра корутины и стартует второй вход.
+        uiState = uiState.copy(
+            autoLoggingIn = auto,
+            loading = true,
+            message = null,
+            successMessage = null,
+            profileMessage = null,
+        )
         sessionScope.launch {
-            uiState = uiState.copy(
-                loading = true,
-                message = null,
-                successMessage = null,
-                profileMessage = null,
-            )
             try {
                 when (val result = loginWithRetry(login, password, retry = auto)) {
                     is LoginResult.Success -> {
@@ -620,20 +631,24 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
 
-                    is LoginResult.Failure -> uiState = uiState.copy(
-                        loading = false,
-                        autoLoggingIn = false,
-                        // При отказе тихого входа снимаем флаг deep-link: иначе
-                        // onAppResumed остаётся заблокированным до перезапуска.
-                        notificationOpenPending = if (silent) false else uiState.notificationOpenPending,
-                        message = if (silent) null else result.message,
-                    )
+                    is LoginResult.Failure -> {
+                        if (!isCurrent(epoch)) return@launch
+                        uiState = uiState.copy(
+                            loading = false,
+                            autoLoggingIn = false,
+                            // При отказе тихого входа снимаем флаг deep-link: иначе
+                            // onAppResumed остаётся заблокированным до перезапуска.
+                            notificationOpenPending = if (silent) false else uiState.notificationOpenPending,
+                            message = if (silent) null else result.message,
+                        )
+                    }
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 // Нет сети, таймаут или неожиданный ответ кабинета: показываем причину,
                 // а не роняем приложение.
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     loading = false,
                     autoLoggingIn = false,
@@ -1210,9 +1225,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     /** Повтор чтения профилей после разового сбоя EncryptedSharedPreferences. */
     fun retryUnreadableProfiles() {
         if (uiState.profileBusy || uiState.wipePending) return
+        val epoch = sessionEpoch
         uiState = uiState.copy(profileBusy = true, message = null)
         viewModelScope.launch {
             val inspection = withContext(Dispatchers.IO) { profileStore.inspection() }
+            if (!isCurrent(epoch)) {
+                uiState = uiState.copy(profileBusy = false)
+                return@launch
+            }
             applyInspection(inspection)
             uiState = uiState.copy(profileBusy = false)
             if (inspection.readable && !inspection.damaged) {
@@ -1947,11 +1967,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         val store = NotificationStateStore(getApplication(), profileId)
         val startedAt = synchronized(notificationStateLock) { store.pendingPaymentStartedAt }
         if (startedAt == 0L || uiState.token == null) return
+        val epoch = sessionEpoch
         quietCreditJob = sessionScope.launch {
             try {
                 val now = System.currentTimeMillis()
                 if (pendingPaymentExpired(startedAt, now, PAYMENT_PENDING_TTL_MS)) {
                     // Срок истёк: шлюз, скорее всего, покинули без оплаты.
+                    if (!isCurrent(epoch)) return@launch
                     synchronized(notificationStateLock) {
                         if (store.pendingPaymentStartedAt == startedAt) {
                             store.pendingPaymentSum = null
@@ -1961,6 +1983,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 val payments = readSession { repository.paymentHistory() }
+                if (!isCurrent(epoch)) return@launch
                 if (pendingPaymentExpired(startedAt, System.currentTimeMillis(), PAYMENT_PENDING_TTL_MS)) {
                     synchronized(notificationStateLock) {
                         if (store.pendingPaymentStartedAt == startedAt) {
@@ -1982,6 +2005,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (credited != null) {
                     val dashboard = readSession { repository.dashboard() }
+                    if (!isCurrent(epoch)) return@launch
                     uiState = uiState.copy(
                         balance = dashboard.balance,
                         accounts = dashboard.accounts,
@@ -2004,6 +2028,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     if (shown) {
+                        if (!isCurrent(epoch)) return@launch
                         synchronized(notificationStateLock) {
                             if (store.pendingPaymentStartedAt == startedAt) {
                                 store.seenPaymentKeys = seenKeysAfterShownPayment(
@@ -2018,10 +2043,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
             } catch (exception: SessionExpiredException) {
                 // Тихая проверка не должна ронять сессию: воркер повторит.
+                if (!isCurrent(epoch)) return@launch
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 // Одиночный сбой — не критично.
+                if (!isCurrent(epoch)) return@launch
             }
         }
     }
