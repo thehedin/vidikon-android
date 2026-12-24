@@ -252,6 +252,23 @@ class CabinetClient {
         // Поколение фиксируем до сети: параллельный clearSession() не должен
         // отдать наружу успех входа, чьи cookie уже стёр выход.
         var startedEpoch = sessionEpoch.current()
+        try {
+            return loginLockedBody(login, password, startedEpoch) { startedEpoch = it }
+        } catch (exception: CancellationException) {
+            // Отмена входа снимает cookie только своей эпохи: чужой logout
+            // уже поднял поколение и новую сессию трогать нельзя.
+            clearSessionCookies(startedEpoch)
+            throw exception
+        }
+    }
+
+    private suspend fun loginLockedBody(
+        login: String,
+        password: String,
+        initialEpoch: Int,
+        onEpoch: (Int) -> Unit,
+    ): LoginResult {
+        var startedEpoch = initialEpoch
         // Cookie старой сессии не стираем заранее: при сетевом сбое
         // reauthenticate должен оставить текущую сессию рабочей. Кэш
         // кабинета от прежней сессии недействителен в любом случае.
@@ -269,6 +286,7 @@ class CabinetClient {
             // уже со смешанными cookie. Своё поколение обновляем, иначе
             // вход принял бы собственный сброс за параллельный logout.
             startedEpoch = resetCookiesForFreshLogin()
+            onEpoch(startedEpoch)
             start = fetch("/")
             csrf = csrfFrom(start.html)
         }
@@ -556,20 +574,26 @@ class CabinetClient {
      * Пытается продолжить в кабинете со стоковым паролем, не меняя его.
      * Возвращает обычную сессию, если сайт больше не требует смены пароля.
      */
-    suspend fun continueWithCurrentPassword(): LoginResult = try {
-        // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
-        cachedDashboard = null
-        val dashboard = dashboard()
-        LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
-    } catch (exception: PasswordChangeRequiredException) {
-        LoginResult.Failure("Кабинет всё ещё требует смены пароля")
-    } catch (exception: SessionExpiredException) {
-        LoginResult.Failure("Сессия кабинета истекла")
-    } catch (exception: CancellationException) {
-        // Отмена корутины — не сбой кабинета: пробрасываем дальше.
-        throw exception
-    } catch (exception: Exception) {
-        LoginResult.Failure(exception.message ?: "Не удалось продолжить без смены пароля")
+    suspend fun continueWithCurrentPassword(): LoginResult = loginMutex.withLock {
+        val startedEpoch = sessionEpoch.current()
+        try {
+            // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
+            cachedDashboard = null
+            val dashboard = dashboard()
+            if (!continuePasswordEpochCurrent(startedEpoch, sessionEpoch.current())) {
+                return@withLock LoginResult.Failure("Сессия кабинета сброшена")
+            }
+            LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
+        } catch (exception: PasswordChangeRequiredException) {
+            LoginResult.Failure("Кабинет всё ещё требует смены пароля")
+        } catch (exception: SessionExpiredException) {
+            LoginResult.Failure("Сессия кабинета истекла")
+        } catch (exception: CancellationException) {
+            // Отмена корутины — не сбой кабинета: пробрасываем дальше.
+            throw exception
+        } catch (exception: Exception) {
+            LoginResult.Failure(exception.message ?: "Не удалось продолжить без смены пароля")
+        }
     }
 
     /** Меняет пароль из уже авторизованной сессии, не перелогиниваясь. */
@@ -1238,6 +1262,11 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
 
     internal fun loginMutexLockedForTest(): Boolean = loginMutex.isLocked
 
+    /** Отмена входа чистит cookie только если эпоха ещё своя. */
+    internal fun clearCookiesAfterCancelledLoginForTest(startedEpoch: Int) {
+        clearSessionCookies(startedEpoch)
+    }
+
     /** Тот же путь, что у GET и неидемпотентного POST: отмена и NonCancellable. */
     internal suspend fun executeCallForTest(
         client: OkHttpClient,
@@ -1892,6 +1921,9 @@ private fun tariffChangeConfirmPage(html: String): Boolean {
     val tarid = doc.selectFirst("#params_3_tarid")?.attr("value")?.trim().orEmpty()
     return vgid.isNotEmpty() && tarid.isNotEmpty()
 }
+
+/** Продолжение без смены пароля публикуем только в той же эпохе сессии. */
+internal fun continuePasswordEpochCurrent(started: Int, current: Int): Boolean = started == current
 
 /** tarid из абсолютного или относительного href смены тарифа. */
 internal fun tariffIdFromHref(href: String): String? {
