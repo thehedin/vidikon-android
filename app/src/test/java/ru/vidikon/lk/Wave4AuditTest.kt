@@ -303,4 +303,16 @@ class Wave4AuditTest {
         assertTrue(shouldHandleWebViewMainFrameError(isMainFrame = true))
         assertFalse(shouldHandleWebViewMainFrameError(isMainFrame = false))
     }
+
+    @Test
+    fun newsNotificationDoesNotRepeatTitleInBody() {
+        val single = newsNotificationParts("Короткий заголовок")
+        assertEquals("Короткий заголовок", single.first)
+        assertEquals("", single.second)
+
+        val multi = newsNotificationParts("Заголовок\nТекст новости")
+        assertEquals("Заголовок", multi.first)
+        assertEquals("Текст новости", multi.second)
+        assertFalse(multi.second.contains(multi.first))
+    }
 }
