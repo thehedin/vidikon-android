@@ -1520,11 +1520,26 @@ private fun csrfFrom(html: String): String? =
     Jsoup.parse(html).getElementsByAttributeValue("name", "YII_CSRF_TOKEN")
         .firstOrNull()?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
 
-private fun normalizeAlert(text: String): String =
-    text.replace("×", "")
-        .replace('\u00a0', ' ')
+/**
+ * `\s` в Java по умолчанию не включает NBSP и другие пробелы Unicode,
+ * поэтому перед разбором все разделители сводим к обычному пробелу.
+ */
+private val PARSER_SPACES = Regex("""[\s\p{Z}]+""")
+
+/**
+ * `\b` опирается на ASCII `\w`. На JDK 17 граница всё же находится у
+ * кириллицы, на JDK 21 — уже нет, и «не проведён» перестаёт быть отказом.
+ * Lookaround по буквам не зависит от этой разницы между JDK и Android.
+ */
+private const val WORD_START = """(?<![\p{L}\p{N}_])"""
+private const val WORD_END = """(?![\p{L}\p{N}_])"""
+
+private fun normalizeParserText(text: String): String =
+    text.replace(PARSER_SPACES, " ")
         .trim()
-        .replace(Regex("""\s+"""), " ")
+
+private fun normalizeAlert(text: String): String =
+    normalizeParserText(text.replace("×", ""))
 
 internal fun errorText(html: String): String? {
     val doc = Jsoup.parse(html)
@@ -1600,18 +1615,18 @@ internal fun promisedPaymentSucceeded(html: String, url: String): Boolean {
 }
 
 private val NOT_PERFORMED = Regex(
-    """\bне\s+(?:(?:был|была|было|были|будет|может\s+быть)\s+)?провед""",
+    WORD_START + """не\s+(?:(?:был|была|было|были|будет|может\s+быть)\s+)?провед""",
     RegexOption.IGNORE_CASE,
 )
 
 /** «Платёж проведён не был»: отрицание стоит ПОСЛЕ глагола. */
 private val PERFORMED_NOT_DONE = Regex(
-    """\bпровед\S*\s+не\s+(?:был|была|было|были)\b""",
+    WORD_START + """провед\S*\s+не\s+(?:был|была|было|были)""" + WORD_END,
     RegexOption.IGNORE_CASE,
 )
 
 private val PROMISED_NOT_CONFIRMED = Regex(
-    """\b(?:будет|будут|может|могут|должен|должна|должно|проводится|планируется)\b""",
+    WORD_START + """(?:будет|будут|может|могут|должен|должна|должно|проводится|планируется)""" + WORD_END,
     RegexOption.IGNORE_CASE,
 )
 
@@ -1707,7 +1722,7 @@ internal fun parseVoluntaryBlockForm(html: String): VoluntaryBlockForm? {
         ?: return null
     if (doc.selectFirst("#setDateTo") == null && doc.selectFirst("#params_2_dtfrom") == null) return null
 
-    val text = doc.text().replace('\u00a0', ' ')
+    val text = normalizeParserText(doc.text())
     val agreement = doc.selectFirst("#locationsList option[selected]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
     val account = doc.selectFirst("#locationvg_id option[selected]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
     val scheduled = mutableListOf<ScheduledBlock>()
@@ -1749,7 +1764,7 @@ internal fun parseVoluntaryBlockForm(html: String): VoluntaryBlockForm? {
  * Возвращаем найденный текст, а не флаг, чтобы показать пользователю сообщение кабинета.
  */
 internal fun voluntaryBlockSuccessMessage(html: String): String? {
-    val text = Jsoup.parse(html).text().replace('\u00a0', ' ')
+    val text = normalizeParserText(Jsoup.parse(html).text())
     val patterns = listOf(
         Regex(
             """Блокировка(?:\s+\S+){0,4}\s+(?:успешно\s+)?(?:создана|назначена|запланирована)""",
@@ -1786,14 +1801,14 @@ private fun sentenceAround(text: String, matchStart: Int, matchEnd: Int): String
 }
 
 private val VOLUNTARY_BLOCK_NEGATION = Regex(
-    """\bне\s+(?:(?:была|было|будет|может\s+быть)\s+)?(?:создана|назначена|запланирована)|""" +
-        """\bне\s+удалось\s+(?:создать|назначить|запланировать)""",
+    WORD_START + """не\s+(?:(?:была|было|будет|может\s+быть)\s+)?(?:создана|назначена|запланирована)|""" +
+        WORD_START + """не\s+удалось\s+(?:создать|назначить|запланировать)""",
     RegexOption.IGNORE_CASE,
 )
 
 private val VOLUNTARY_BLOCK_FUTURE = Regex(
-    """\b(?:будет|будут|может|могут|должна|должен|должно|возможно)\b|""" +
-        """\bпланируется\b""",
+    WORD_START + """(?:будет|будут|может|могут|должна|должен|должно|возможно)""" + WORD_END + "|" +
+        WORD_START + """планируется""" + WORD_END,
     RegexOption.IGNORE_CASE,
 )
 
@@ -1825,8 +1840,7 @@ private fun fieldValue(root: Element, label: String): String? =
         }
         ?.selectFirst(".panel-form-item-value strong")
         ?.text()
-        ?.replace('\u00a0', ' ')
-        ?.trim()
+        ?.let(::normalizeParserText)
         ?.takeIf { it.isNotEmpty() }
 
 private fun messageFrom(html: String): String? {
