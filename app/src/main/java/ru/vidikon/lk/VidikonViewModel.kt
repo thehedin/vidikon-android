@@ -2484,9 +2484,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             withContext(Dispatchers.IO) {
-                NotificationStateStore(getApplication()).clearProfile(id)
+                synchronized(notificationStateLock) {
+                    NotificationStateStore(getApplication()).clearProfile(id)
+                    AppNotifications.cancelProfile(getApplication(), id)
+                }
             }
-            AppNotifications.cancelProfile(getApplication(), id)
             val next = state.active
             if (next == null) {
                 finishSignOut(successMessage = "Профиль удалён")
@@ -3169,7 +3171,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             onFinished?.invoke()
             return
         }
-        finishSignOut(message, successMessage, onFinished)
+        viewModelScope.launch {
+            finishSignOut(message, successMessage, onFinished)
+        }
     }
 
     /** Приветствие отыграно — открываем кабинет. */
@@ -3215,7 +3219,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         restartSessionScope()
     }
 
-    private fun finishSignOut(
+    private suspend fun finishSignOut(
         message: String? = null,
         successMessage: String? = null,
         onFinished: (() -> Unit)? = null,
@@ -3230,16 +3234,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // ViewModel/процесса, а следующий холодный старт завершит wipe. Если
         // маркер не записался, ничего ещё не изменилось — остаёмся в кабинете
         // с сообщением об ошибке, а не с восстановленным «мёртвым» token.
-        val marked = synchronized(wipeWriteLock) {
-            if (!WipeState.markPending(getApplication())) return@synchronized false
-            sessionBackup?.repository?.logout()
-            sessionBackup = null
-            vkPostsJob?.cancel()
-            vkPostsJob = null
-            restartSessionScope()
-            repository.logout()
-            repository = VidikonRepository()
-            true
+        // commit() маркера — диск: уводим его с главного потока, замок оставляем.
+        val marked = withContext(Dispatchers.IO) {
+            synchronized(wipeWriteLock) {
+                if (!WipeState.markPending(getApplication())) return@synchronized false
+                sessionBackup?.repository?.logout()
+                sessionBackup = null
+                vkPostsJob?.cancel()
+                vkPostsJob = null
+                restartSessionScope()
+                repository.logout()
+                repository = VidikonRepository()
+                true
+            }
         }
         if (!marked) {
             uiState = uiState.copy(
@@ -3376,6 +3383,3 @@ private const val PAYMENT_POLL_INTERVAL_MS = 10_000L
  * зря дёргал бы кабинет.
  */
 private const val PAYMENT_POLL_MAX_MS = 30L * 60 * 1000
-
-/** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
-private const val PAYMENT_PENDING_TTL_MS = 72L * 60 * 60 * 1000

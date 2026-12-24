@@ -132,7 +132,8 @@ class Wave4AuditTest {
     fun expiredHoldDoesNotKeepPaymentOutOfSeen() {
         val startedAt = 1_000L
         assertTrue(holdPendingPaymentActive(startedAt, startedAt + 1_000L))
-        assertFalse(holdPendingPaymentActive(startedAt, startedAt + 72L * 60 * 60 * 1000))
+        assertEquals(72L * 60 * 60 * 1000, PAYMENT_PENDING_TTL_MS)
+        assertFalse(holdPendingPaymentActive(startedAt, startedAt + PAYMENT_PENDING_TTL_MS))
         assertFalse(holdPendingPaymentActive(0L, startedAt))
     }
 
@@ -302,5 +303,17 @@ class Wave4AuditTest {
     fun webViewHandlesOnlyMainFrameErrors() {
         assertTrue(shouldHandleWebViewMainFrameError(isMainFrame = true))
         assertFalse(shouldHandleWebViewMainFrameError(isMainFrame = false))
+    }
+
+    @Test
+    fun newsNotificationDoesNotRepeatTitleInBody() {
+        val single = newsNotificationParts("Короткий заголовок")
+        assertEquals("Короткий заголовок", single.first)
+        assertEquals("", single.second)
+
+        val multi = newsNotificationParts("Заголовок\nТекст новости")
+        assertEquals("Заголовок", multi.first)
+        assertEquals("Текст новости", multi.second)
+        assertFalse(multi.second.contains(multi.first))
     }
 }

@@ -54,14 +54,9 @@ object AppNotifications {
     }
 
     fun showNews(context: Context, text: String): Boolean {
-        val lines = text.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-        val heading = lines.firstOrNull()?.takeIf { it.length <= 60 }
-        val title = heading ?: "Новость от Видикон"
-        val body = if (heading != null && lines.size > 1) {
-            lines.drop(1).joinToString("\n")
-        } else {
-            text
-        }
+        val parts = newsNotificationParts(text)
+        val title = parts.first
+        val body = parts.second
         return show(
             context = context,
             id = ID_NEWS,
@@ -166,7 +161,10 @@ object AppNotifications {
 
     /** Полный выход или стирание: в шторке не должно остаться данных абонентов. */
     fun cancelAll(context: Context) {
-        NotificationManagerCompat.from(context).cancelAll()
+        // Тот же lock, что у показа: cancelAll не должен разойтись с notify.
+        synchronized(notificationStateLock) {
+            NotificationManagerCompat.from(context).cancelAll()
+        }
     }
 
     /** Договор и адрес подключения — в каждом уведомлении по абоненту. */
@@ -281,6 +279,19 @@ object AppNotifications {
         }
         return shown
     }
+}
+
+/** Заголовок и тело новости без повтора одной и той же строки. */
+internal fun newsNotificationParts(text: String): Pair<String, String> {
+    val lines = text.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+    val heading = lines.firstOrNull()?.takeIf { it.length <= 60 }
+    val title = heading ?: "Новость от Видикон"
+    val body = when {
+        heading != null && lines.size > 1 -> lines.drop(1).joinToString("\n")
+        heading != null -> ""
+        else -> text
+    }
+    return title to body
 }
 
 internal fun stableProfileSlot(profileId: String, range: Int = 1_000_000): Int {
