@@ -1,7 +1,9 @@
 package ru.vidikon.lk.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptchaTokenProviderTest {
@@ -21,5 +23,12 @@ class CaptchaTokenProviderTest {
         )
         assertNull(parseCaptchaMintResult("null"))
         assertNull(parseCaptchaMintResult("\"{\\\"ok\\\":false,\\\"error\\\":\\\"no-widget\\\"}\""))
+    }
+
+    @Test
+    fun mintErrorClearsPageReady() {
+        assertTrue(captchaPageReadyAfterMint("token-123"))
+        assertFalse(captchaPageReadyAfterMint(null))
+        assertFalse(captchaPageReadyAfterMint(""))
     }
 }

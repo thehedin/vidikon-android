@@ -8,6 +8,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -83,8 +84,21 @@ class CaptchaTokenProvider(context: Context) {
             // Сначала страница (у неё свой дедлайн), затем выпуск токена:
             // иначе медленная загрузка съедала всё время минта.
             val ready = withTimeoutOrNull(READY_TIMEOUT_MS + 5_000L) { ensurePageReady(view) }
-            if (ready != true) return@withContext null
-            withTimeoutOrNull(MINT_TIMEOUT_MS) { mintToken(view) }
+            if (ready != true) {
+                pageReady = false
+                return@withContext null
+            }
+            val token = try {
+                withTimeoutOrNull(MINT_TIMEOUT_MS) { mintToken(view) }
+            } catch (exception: CancellationException) {
+                pageReady = false
+                throw exception
+            } catch (_: Exception) {
+                pageReady = false
+                null
+            }
+            if (!captchaPageReadyAfterMint(token)) pageReady = false
+            token
         }
     }
 
@@ -169,7 +183,10 @@ class CaptchaTokenProvider(context: Context) {
               }
             })()
         """.trimIndent()
-        evaluate(view, start) ?: return null
+        evaluate(view, start) ?: run {
+            pageReady = false
+            return null
+        }
         val deadline = System.currentTimeMillis() + MINT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             val token = evaluate(view, "window.__vidikonCaptcha || ''")
@@ -177,7 +194,10 @@ class CaptchaTokenProvider(context: Context) {
             if (!token.isNullOrEmpty()) return token
             val error = evaluate(view, "window.__vidikonCaptchaError || ''")
                 ?.let { parseJsStringResult(it) }
-            if (!error.isNullOrEmpty()) return null
+            if (!error.isNullOrEmpty()) {
+                pageReady = false
+                return null
+            }
             delay(POLL_INTERVAL_MS)
         }
         pageReady = false
@@ -195,6 +215,9 @@ class CaptchaTokenProvider(context: Context) {
             }
         }
 }
+
+/** После любой ошибки выпуска страница больше не считается готовой. */
+internal fun captchaPageReadyAfterMint(token: String?): Boolean = !token.isNullOrEmpty()
 
 internal fun parseJsStringResult(raw: String): String? = runCatching {
     val element = JsonParser.parseString(raw)
