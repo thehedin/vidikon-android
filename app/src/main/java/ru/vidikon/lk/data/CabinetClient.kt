@@ -160,6 +160,11 @@ class CabinetClient {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
             .retryOnConnectionFailure(retryOnConnectionFailure)
+            // Debug-demo отдаёт фикстуры до сокета: кабинет в этом режиме не открываем.
+            .addInterceptor { chain ->
+                ru.vidikon.lk.demo.DemoMode.intercept(chain.request())
+                    ?: chain.proceed(chain.request())
+            }
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(30, TimeUnit.SECONDS)

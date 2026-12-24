@@ -47,6 +47,10 @@ class MarketClient(
         .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
         // https→http редирект не выполняем: данные не должны уйти открытым текстом.
         .followSslRedirects(false)
+        .addInterceptor { chain ->
+            ru.vidikon.lk.demo.DemoMode.intercept(chain.request())
+                ?: chain.proceed(chain.request())
+        }
         .build(),
 ) {
     companion object {
