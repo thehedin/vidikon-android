@@ -233,12 +233,22 @@ class SecurityStore(context: Context) {
     fun clear(): Boolean = synchronized(accessLock) {
         // Удаляем файл целиком: edit().clear() оставляет живой
         // EncryptedSharedPreferences, который может вернуть старый PIN.
-        if (!deleteSharedPreferenceStore(appContext, FILE_NAME)) return false
-        prefsCache.invalidate()
-        storeGeneration++
-        seenGeneration = storeGeneration
-        cachedSettings = SecuritySettings()
-        true
+        var deleted = false
+        try {
+            deleted = deleteSharedPreferenceStore(appContext, FILE_NAME)
+        } finally {
+            // Даже при частичном сбое живой экземпляр не должен отдать старый PIN.
+            resetLiveStoreAfterDelete(
+                deleteSucceeded = deleted,
+                invalidateCache = { prefsCache.invalidate() },
+                bumpGeneration = {
+                    storeGeneration++
+                    seenGeneration = storeGeneration
+                },
+                resetMemory = { cachedSettings = null },
+            )
+        }
+        deleted
     }
 
     companion object {
