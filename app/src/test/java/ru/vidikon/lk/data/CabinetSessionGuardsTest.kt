@@ -84,6 +84,62 @@ class CabinetSessionGuardsTest {
     }
 
     @Test
+    fun staleCookieClearDoesNotWipeANewerSession() {
+        val client = CabinetClient()
+        val url = "https://cabinet.vidikon.tv/".toHttpUrl()
+        val started = client.sessionEpochForTest()
+        client.bindRequestEpochForTest(started)
+        client.cookieJarForTest().saveFromResponse(
+            url,
+            listOf(
+                Cookie.Builder()
+                    .name("sid")
+                    .value("old-session")
+                    .domain("cabinet.vidikon.tv")
+                    .path("/")
+                    .build(),
+            ),
+        )
+        client.unbindRequestEpochForTest()
+        client.rememberPendingForTest(
+            "token",
+            PendingChange("login", "/password", "csrf", "r", "yt0", "save"),
+        )
+
+        client.clearSession()
+        val fresh = client.sessionEpochForTest()
+        client.bindRequestEpochForTest(fresh)
+        client.cookieJarForTest().saveFromResponse(
+            url,
+            listOf(
+                Cookie.Builder()
+                    .name("sid")
+                    .value("new-session")
+                    .domain("cabinet.vidikon.tv")
+                    .path("/")
+                    .build(),
+            ),
+        )
+        client.unbindRequestEpochForTest()
+        client.rememberPendingForTest(
+            "fresh-token",
+            PendingChange("login", "/password", "csrf-new", "r", "yt0", "save"),
+        )
+        assertEquals(1, client.cookieCountForTest())
+        assertEquals(1, client.pendingCountForTest())
+
+        // Устаревший вход видит чужое поколение и не должен стереть новую сессию.
+        client.clearSessionCookiesForTest(started)
+        assertEquals(1, client.cookieCountForTest())
+        assertEquals("new-session", client.cookieJarForTest().loadForRequest(url).single().value)
+        assertEquals(1, client.pendingCountForTest())
+
+        client.clearSessionCookiesForTest(fresh)
+        assertEquals(0, client.cookieCountForTest())
+        assertEquals(0, client.pendingCountForTest())
+    }
+
+    @Test
     fun changePasswordWaitsForLoginMutex() = runBlocking {
         val client = CabinetClient()
         val held = CompletableDeferred<Unit>()
