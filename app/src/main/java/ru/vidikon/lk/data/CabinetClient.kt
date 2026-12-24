@@ -82,6 +82,13 @@ class CabinetClient {
     // пользователя), поэтому разделяемое состояние должно быть потокобезопасным.
     private val pendingChanges = ConcurrentHashMap<String, PendingChange>()
 
+    /**
+     * Общий замок поколения, cookie и pendingChanges: bump и очистка
+     * не должны разъезжаться с записью jar, иначе устаревший вход
+     * сотрёт cookie уже новой сессии.
+     */
+    private val sessionLock = Any()
+
     @Volatile
     private var cachedDashboard: Dashboard? = null
 
@@ -103,50 +110,56 @@ class CabinetClient {
             // Ответы без Set-Cookie не должны стирать сессию, полученную на предыдущих шагах.
             if (cookies.isEmpty()) return
             val started = requestEpoch.get()
-            if (started != null && !sessionEpoch.isCurrent(started)) return
             // Несколько запросов могут идти одновременно (загрузка экрана и действие
             // пользователя), а OkHttp вызывает CookieJar из разных потоков. Без блокировки
             // параллельная запись в обычный HashMap может потерять свежие cookie сессии.
-            synchronized(cookieStore) {
-                // Ключ включает path: cookie с одинаковым именем, но разными
-                // путями (/ и /api) — разные cookie, их нельзя схлопывать.
-                fun key(cookie: Cookie): String =
-                    "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
-                // RFC 6265: ответ может ставить cookie только своему хосту
-                // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
-                val host = url.host.lowercase()
-                val accepted = cookies.filter { cookie ->
-                    val domain = cookie.domain.trimStart('.').lowercase()
-                    host == domain || host.endsWith(".$domain")
+            synchronized(sessionLock) {
+                if (started != null && !sessionEpoch.isCurrent(started)) return
+                synchronized(cookieStore) {
+                    // Ключ включает path: cookie с одинаковым именем, но разными
+                    // путями (/ и /api) — разные cookie, их нельзя схлопывать.
+                    fun key(cookie: Cookie): String =
+                        "${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}"
+                    // RFC 6265: ответ может ставить cookie только своему хосту
+                    // или его поддомену. Иначе шлюз «впрыснул» бы cookie в кабинет.
+                    val host = url.host.lowercase()
+                    val accepted = cookies.filter { cookie ->
+                        val domain = cookie.domain.trimStart('.').lowercase()
+                        host == domain || host.endsWith(".$domain")
+                    }
+                    if (accepted.isEmpty()) return
+                    val merged = cookieStore[url.host].orEmpty()
+                        .associateBy(::key)
+                        .toMutableMap()
+                    accepted.forEach { merged[key(it)] = it }
+                    cookieStore[url.host] = merged.values.toList()
                 }
-                if (accepted.isEmpty()) return
-                val merged = cookieStore[url.host].orEmpty()
-                    .associateBy(::key)
-                    .toMutableMap()
-                accepted.forEach { merged[key(it)] = it }
-                cookieStore[url.host] = merged.values.toList()
             }
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val started = requestEpoch.get()
             // Запрос чужой эпохи не должен уносить cookie уже сброшенной сессии.
-            if (started != null && !sessionEpoch.isCurrent(started)) return emptyList()
-            return synchronized(cookieStore) {
-                val now = System.currentTimeMillis()
-                // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
-                // иначе хранилище растёт, а при скачке часов старое значение
-                // могло бы снова пройти фильтр expiresAt.
-                val hosts = cookieStore.keys.toList()
-                for (host in hosts) {
-                    val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
-                    if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+            return synchronized(sessionLock) {
+                if (started != null && !sessionEpoch.isCurrent(started)) {
+                    return@synchronized emptyList()
                 }
-                cookieStore.values.flatten()
-                    .filter { it.matches(url) && it.expiresAt > now }
-                    // RFC 6265 §5.4: одноимённые cookie с более длинным path
-                    // должны идти первыми, иначе сервер прочитает устаревшую.
-                    .sortedByDescending { it.path.length }
+                synchronized(cookieStore) {
+                    val now = System.currentTimeMillis()
+                    // Истёкшие cookie больше не отдаём и сразу вычищаем из памяти:
+                    // иначе хранилище растёт, а при скачке часов старое значение
+                    // могло бы снова пройти фильтр expiresAt.
+                    val hosts = cookieStore.keys.toList()
+                    for (host in hosts) {
+                        val kept = cookieStore[host].orEmpty().filter { it.expiresAt > now }
+                        if (kept.isEmpty()) cookieStore.remove(host) else cookieStore[host] = kept
+                    }
+                    cookieStore.values.flatten()
+                        .filter { it.matches(url) && it.expiresAt > now }
+                        // RFC 6265 §5.4: одноимённые cookie с более длинным path
+                        // должны идти первыми, иначе сервер прочитает устаревшую.
+                        .sortedByDescending { it.path.length }
+                }
             }
         }
     }
@@ -252,7 +265,7 @@ class CabinetClient {
             csrf = csrfFrom(start.html)
         }
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         if (csrf == null) return LoginResult.Failure("Не удалось получить CSRF-токен кабинета")
@@ -282,7 +295,7 @@ class CabinetClient {
             return LoginResult.Failure("Неверный логин или пароль")
         }
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
 
@@ -298,9 +311,9 @@ class CabinetClient {
                 ?: fallbackPasswordForm(login, csrf)
                 ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
             val pendingToken = UUID.randomUUID().toString()
-            pendingChanges[pendingToken] = pending.second
+            rememberPending(pendingToken, pending.second)
             if (!sessionEpoch.isCurrent(startedEpoch)) {
-                clearSessionCookies()
+                clearSessionCookies(startedEpoch)
                 return LoginResult.Failure("Сессия кабинета сброшена")
             }
             return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
@@ -313,16 +326,19 @@ class CabinetClient {
             // редиректит на смену пароля. Повторно читаем форму уже из этой сессии.
             val form = passwordChangeForm()
             val pendingToken = UUID.randomUUID().toString()
-            pendingChanges[pendingToken] = PendingChange(
-                login,
-                form.action,
-                form.csrf,
-                form.r,
-                form.submitName,
-                form.submitValue,
+            rememberPending(
+                pendingToken,
+                PendingChange(
+                    login,
+                    form.action,
+                    form.csrf,
+                    form.r,
+                    form.submitName,
+                    form.submitValue,
+                ),
             )
             if (!sessionEpoch.isCurrent(startedEpoch)) {
-                clearSessionCookies()
+                clearSessionCookies(startedEpoch)
                 return LoginResult.Failure("Сессия кабинета сброшена")
             }
             return LoginResult.PasswordChangeRequired(pendingToken, form)
@@ -337,7 +353,7 @@ class CabinetClient {
             return LoginResult.Failure("Неверный логин или пароль")
         }
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         cachedDashboard = dashboard
@@ -362,7 +378,7 @@ class CabinetClient {
         confirmPassword: String,
     ): LoginResult {
         val startedEpoch = sessionEpoch.current()
-        val pending = pendingChanges[pendingToken]
+        val pending = pendingChange(pendingToken)
             ?: return LoginResult.Failure("Нет активной сессии смены пароля")
         if (newPassword != confirmPassword) {
             return LoginResult.Failure("Пароли не совпадают")
@@ -385,7 +401,7 @@ class CabinetClient {
             retryOnFailure = false,
         )
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         if (looksLikeLogin(response)) {
@@ -414,7 +430,7 @@ class CabinetClient {
                 response.html,
                 pending.login,
                 csrfFrom(response.html) ?: pending.csrf,
-            )?.second?.let { refreshed -> pendingChanges[pendingToken] = refreshed }
+            )?.second?.let { refreshed -> rememberPending(pendingToken, refreshed) }
             return LoginResult.Failure(
                 messageFrom(response.html)
                     ?: errorText(response.html)
@@ -446,7 +462,7 @@ class CabinetClient {
     pending: PendingChange,
 ) {
     if (shouldRestorePendingChange(result)) {
-        pendingChanges[pendingToken] = pending
+        rememberPending(pendingToken, pending)
     }
 }
 
@@ -465,7 +481,7 @@ class CabinetClient {
         startedEpoch: Int = sessionEpoch.current(),
     ): LoginResult {
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         val verified = attemptLogin(loginName, newPassword, alreadyLocked)
@@ -583,7 +599,7 @@ class CabinetClient {
             retryOnFailure = false,
         )
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return PasswordChangeResult.Failure("Сессия кабинета сброшена")
         }
         if (looksLikeLogin(response)) {
@@ -1067,14 +1083,27 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     }
 
     fun clearSession() {
-        // Сначала bump эпохи, потом очистка cookie: вход, который ещё в сети,
-        // увидит чужое поколение и не закрепит новую сессию после выхода.
-        sessionEpoch.bump()
-        clearSessionCookies()
+        // bump и очистка под одним замком с jar: иначе устаревший вход
+        // мог стереть cookie уже новой сессии после параллельного logout.
+        synchronized(sessionLock) {
+            sessionEpoch.bump()
+            clearSessionCookiesLocked()
+        }
     }
 
-    /** Стирает cookie текущей попытки входа, не объявляя внешний logout. */
-    private fun clearSessionCookies() {
+    /**
+     * Стирает cookie только если [expectedEpoch] ещё текущее поколение.
+     * Устаревший вход не должен снимать cookie сессии, которая уже сменилась.
+     */
+    private fun clearSessionCookies(expectedEpoch: Int) {
+        synchronized(sessionLock) {
+            if (!sessionEpoch.isCurrent(expectedEpoch)) return
+            clearSessionCookiesLocked()
+        }
+    }
+
+    /** Безусловная очистка: вызывать только под [sessionLock] после bump. */
+    private fun clearSessionCookiesLocked() {
         synchronized(cookieStore) { cookieStore.clear() }
         pendingChanges.clear()
         cachedDashboard = null
@@ -1087,10 +1116,19 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
      * ещё со старой сессией, запишет cookie обратно уже после сброса.
      */
     private fun resetCookiesForFreshLogin(): Int {
-        sessionEpoch.bump()
-        clearSessionCookies()
-        return sessionEpoch.current()
+        synchronized(sessionLock) {
+            sessionEpoch.bump()
+            clearSessionCookiesLocked()
+            return sessionEpoch.current()
+        }
     }
+
+    private fun rememberPending(token: String, pending: PendingChange) {
+        synchronized(sessionLock) { pendingChanges[token] = pending }
+    }
+
+    private fun pendingChange(token: String): PendingChange? =
+        synchronized(sessionLock) { pendingChanges[token] }
 
     /**
      * 401/403 со страницей смены пароля во время входа: разбираем форму из
@@ -1110,9 +1148,9 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
             ?: fallbackPasswordForm(login, token)
             ?: return LoginResult.Failure("Не удалось разобрать форму смены пароля")
         val pendingToken = UUID.randomUUID().toString()
-        pendingChanges[pendingToken] = pending.second
+        rememberPending(pendingToken, pending.second)
         if (!sessionEpoch.isCurrent(startedEpoch)) {
-            clearSessionCookies()
+            clearSessionCookies(startedEpoch)
             return LoginResult.Failure("Сессия кабинета сброшена")
         }
         return LoginResult.PasswordChangeRequired(pendingToken, pending.first)
@@ -1131,8 +1169,14 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         requestEpoch.remove()
     }
 
-    internal fun cookieCountForTest(): Int = synchronized(cookieStore) {
-        cookieStore.values.sumOf { it.size }
+    internal fun cookieCountForTest(): Int = synchronized(sessionLock) {
+        synchronized(cookieStore) {
+            cookieStore.values.sumOf { it.size }
+        }
+    }
+
+    internal fun clearSessionCookiesForTest(expectedEpoch: Int) {
+        clearSessionCookies(expectedEpoch)
     }
 
     internal fun resetCookiesForFreshLoginForTest(): Int = resetCookiesForFreshLogin()
@@ -1158,10 +1202,10 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     internal fun cachedDashboardForTest(): Dashboard? = cachedDashboard
 
     internal fun rememberPendingForTest(token: String, pending: PendingChange) {
-        pendingChanges[token] = pending
+        rememberPending(token, pending)
     }
 
-    internal fun pendingCountForTest(): Int = pendingChanges.size
+    internal fun pendingCountForTest(): Int = synchronized(sessionLock) { pendingChanges.size }
 
     internal suspend fun holdLoginMutexForTest(block: suspend () -> Unit) {
         loginMutex.withLock { block() }
