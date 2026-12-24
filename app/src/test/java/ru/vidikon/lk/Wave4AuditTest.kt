@@ -14,7 +14,21 @@ class Wave4AuditTest {
     fun notificationNavigationWaitsWhilePaymentIsOpen() {
         assertTrue(shouldDeferNotificationNavigation(paymentBusy = true, paymentGatewayOpen = false))
         assertTrue(shouldDeferNotificationNavigation(paymentBusy = false, paymentGatewayOpen = true))
+        assertTrue(
+            shouldDeferNotificationNavigation(
+                paymentBusy = false,
+                paymentGatewayOpen = false,
+                paymentResultOpen = true,
+            ),
+        )
         assertFalse(shouldDeferNotificationNavigation(paymentBusy = false, paymentGatewayOpen = false))
+    }
+
+    @Test
+    fun paymentCloseKeepsPendingDeepLinkTab() {
+        // Пока deep-link ждёт, закрытие окна оплаты не должно вернуть «Баланс».
+        assertFalse(shouldResetRequestedTabOnPaymentClose(notificationOpenPending = true))
+        assertTrue(shouldResetRequestedTabOnPaymentClose(notificationOpenPending = false))
     }
 
     @Test
@@ -159,14 +173,29 @@ class Wave4AuditTest {
             pageUrl = "https://pay.example/form",
             cookieHeader = "sid=abc; token=xyz",
         )
-        assertEquals(
-            listOf(
-                "https://pay.example/form" to "sid=; Max-Age=0",
-                "https://pay.example/form" to "token=; Max-Age=0",
-            ),
-            expired,
-        )
+        assertTrue(expired.isNotEmpty())
+        assertTrue(expired.all { it.first == "https://pay.example/form" })
+        assertTrue(expired.any { it.second.startsWith("sid=; Max-Age=0") })
+        assertTrue(expired.any { it.second.startsWith("token=; Max-Age=0") })
         assertTrue(scopedWebViewCookieExpiry(null, "sid=abc").isEmpty())
+    }
+
+    @Test
+    fun webViewCookieExpiryIncludesPathAndDomain() {
+        val expired = scopedWebViewCookieExpiry(
+            pageUrl = "https://pay.example.com/checkout/form",
+            cookieHeader = "sid=abc",
+        ).map { it.second }
+        // Host-only cookie без Domain и cookie с Domain хоста/родителя.
+        assertTrue(expired.any { it == "sid=; Max-Age=0; Path=/; Secure" })
+        assertTrue(expired.any { it == "sid=; Max-Age=0; Path=/checkout; Secure" })
+        assertTrue(expired.any { it == "sid=; Max-Age=0; Path=/checkout/form; Secure" })
+        assertTrue(expired.any { it.contains("Path=/;") && it.contains("Domain=pay.example.com") })
+        assertTrue(expired.any { it.contains("Domain=.example.com") })
+        assertTrue(expired.all { it.startsWith("sid=; Max-Age=0; Path=") })
+        assertEquals("/checkout", defaultCookiePath("/checkout/form"))
+        assertEquals("/checkout/form", defaultCookiePath("/checkout/form/card"))
+        assertEquals("/", defaultCookiePath("/form"))
     }
 
     @Test
