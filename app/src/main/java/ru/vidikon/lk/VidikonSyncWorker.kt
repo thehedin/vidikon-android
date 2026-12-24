@@ -518,10 +518,11 @@ class VidikonSyncWorker(
         // За время между проверками оплат могло быть несколько: показываем все новые,
         // объединяя их в одно уведомление.
         val holdKey = pendingHoldKey(state, payments, seen)
+        val window = paymentHistoryWindow(known, MAX_PAYMENT_KEYS).toSet()
         val fresh = payments
             .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
             .distinctBy { it.first }
-            .filter { (key, _) -> key !in seen && key != holdKey }
+            .filter { (key, _) -> key in window && key !in seen && key != holdKey }
             .map { it.second }
         if (fresh.isEmpty()) {
             // Даже без общего уведомления ключ заявки нельзя записывать в seen.

@@ -377,6 +377,12 @@ internal fun pendingHoldCandidate(
 internal fun pendingPaymentExpired(startedAt: Long, now: Long, ttlMs: Long = 72L * 60 * 60 * 1000): Boolean =
     startedAt != 0L && now - startedAt >= ttlMs
 
+/** Текущая история в том же окне, что и лимит seen. */
+internal fun paymentHistoryWindow(
+    known: List<String>,
+    limit: Int = 500,
+): List<String> = known.distinct().take(limit)
+
 /** Слияние seen без ключа открытой заявки. */
 internal fun mergeSeenPaymentKeys(
     known: List<String>,
@@ -384,11 +390,15 @@ internal fun mergeSeenPaymentKeys(
     holdKey: String?,
     limit: Int = 500,
 ): Set<String> {
-    // Сначала свежие known: иначе sorted().take(limit) выкидывает новый ключ
-    // и следующий запуск снова показывает уже уведомлённый платёж.
-    val fresh = known.distinct()
-    val rest = seen.filter { it !in fresh }.sorted()
-    val merged = (fresh + rest).take(limit).toSet()
+    // Кандидатов берём из того же окна, что и лимит seen: иначе ключ
+    // за пределами 500 снова выглядит новым. Ключи текущей истории
+    // не выкидываем, даже если старый хвост seen уже заполнен.
+    val window = paymentHistoryWindow(known, limit)
+    val windowSet = window.toSet()
+    val keptSeen = window.filter { it in seen }
+    val fresh = window.filter { it !in seen }
+    val rest = seen.filter { it !in windowSet }.sorted()
+    val merged = (keptSeen + fresh + rest).distinct().take(limit).toSet()
     return if (holdKey != null) merged - holdKey else merged
 }
 
