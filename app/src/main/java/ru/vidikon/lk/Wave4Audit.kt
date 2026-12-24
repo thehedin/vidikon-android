@@ -186,7 +186,8 @@ internal fun needsNavigationBarsPadding(
     cabinetSubScreen: Boolean,
     paymentGateway: Boolean,
     paymentResult: Boolean,
-): Boolean = cabinetSubScreen || paymentGateway || paymentResult
+    mainTabs: Boolean = false,
+): Boolean = cabinetSubScreen || paymentGateway || paymentResult || mainTabs
 
 internal const val LOGOUT_CONFIRM_BODY =
     "Будут удалены все сохранённые абоненты, пароли, " +
