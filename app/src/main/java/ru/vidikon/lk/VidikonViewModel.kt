@@ -145,6 +145,16 @@ fun shouldStartNotificationLogin(
     !wipePending &&
     !profilesDamaged
 
+/**
+ * Ручной вход отказал окончательно, а тихий автовход из уведомления
+ * уже невозможен: deep-link больше не должен глушить onAppResumed.
+ */
+fun shouldClearNotificationOpenOnManualLoginRefusal(
+    silent: Boolean,
+    quietAutoLoginPossible: Boolean,
+    terminalRefusal: Boolean,
+): Boolean = !silent && terminalRefusal && !quietAutoLoginPossible
+
 data class UiState(
     val loading: Boolean = false,
     val message: String? = null,
@@ -467,6 +477,22 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(notificationOpenPending = false)
     }
 
+    private fun quietNotificationAutoLoginPossible(): Boolean {
+        val current = uiState
+        return shouldStartNotificationLogin(
+            token = current.token,
+            alreadyAttempted = notificationLoginAttempted,
+            pendingToken = current.pendingToken,
+            loading = false,
+            profileBusy = current.profileBusy,
+            profilesLoaded = current.profilesLoaded,
+            hasActiveProfile = current.activeProfile != null,
+            autoLoggingIn = false,
+            wipePending = current.wipePending,
+            profilesDamaged = current.profilesDamaged,
+        )
+    }
+
     /** Результат холодного старта: прочитанные профили либо неснятый маркер wipe. */
     private data class StartupState(
         val profiles: ProfileInspection?,
@@ -556,12 +582,34 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     "Данные ещё удаляются. Дождитесь окончания удаления " +
                         "или перезапустите приложение."
                     ),
+                notificationOpenPending = if (
+                    shouldClearNotificationOpenOnManualLoginRefusal(
+                        silent = silent,
+                        quietAutoLoginPossible = false,
+                        terminalRefusal = true,
+                    )
+                ) {
+                    false
+                } else {
+                    uiState.notificationOpenPending
+                },
             )
             return
         }
         if (uiState.profilesDamaged) {
             uiState = uiState.copy(
                 message = if (silent) null else DAMAGED_PROFILES_WRITE_BLOCKED,
+                notificationOpenPending = if (
+                    shouldClearNotificationOpenOnManualLoginRefusal(
+                        silent = silent,
+                        quietAutoLoginPossible = false,
+                        terminalRefusal = true,
+                    )
+                ) {
+                    false
+                } else {
+                    uiState.notificationOpenPending
+                },
             )
             return
         }
@@ -633,12 +681,21 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
                     is LoginResult.Failure -> {
                         if (!isCurrent(epoch)) return@launch
+                        val quietPossible = quietNotificationAutoLoginPossible()
                         uiState = uiState.copy(
                             loading = false,
                             autoLoggingIn = false,
                             // При отказе тихого входа снимаем флаг deep-link: иначе
                             // onAppResumed остаётся заблокированным до перезапуска.
-                            notificationOpenPending = if (silent) false else uiState.notificationOpenPending,
+                            notificationOpenPending = when {
+                                silent -> false
+                                shouldClearNotificationOpenOnManualLoginRefusal(
+                                    silent = false,
+                                    quietAutoLoginPossible = quietPossible,
+                                    terminalRefusal = isDefinitiveLoginFailure(result.message),
+                                ) -> false
+                                else -> uiState.notificationOpenPending
+                            },
                             message = if (silent) null else result.message,
                         )
                     }
@@ -649,10 +706,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 // Нет сети, таймаут или неожиданный ответ кабинета: показываем причину,
                 // а не роняем приложение.
                 if (!isCurrent(epoch)) return@launch
+                val quietPossible = quietNotificationAutoLoginPossible()
                 uiState = uiState.copy(
                     loading = false,
                     autoLoggingIn = false,
-                    notificationOpenPending = if (silent) false else uiState.notificationOpenPending,
+                    notificationOpenPending = when {
+                        silent -> false
+                        shouldClearNotificationOpenOnManualLoginRefusal(
+                            silent = false,
+                            quietAutoLoginPossible = quietPossible,
+                            terminalRefusal = isDefinitiveLoginFailure(exception.message),
+                        ) -> false
+                        else -> uiState.notificationOpenPending
+                    },
                     message = if (silent) null else (
                         exception.message ?: "Не удалось подключиться к кабинету"
                         ),
