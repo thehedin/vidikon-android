@@ -184,7 +184,7 @@ class PaymentCheckWorker(
                                     state.seenPaymentKeys = seenKeysAfterShownPayment(
                                         state.seenPaymentKeys,
                                         match,
-                                        MAX_PAYMENT_KEYS_LIMIT,
+                                        MAX_SEEN_PAYMENT_KEYS,
                                     )
                                     state.pendingPaymentSum = null
                                     state.pendingPaymentStartedAt = 0L
@@ -219,9 +219,6 @@ class PaymentCheckWorker(
          * за срок жизни заявки и закрывает её.
          */
         private val CHECK_DELAYS_MINUTES = intArrayOf(5, 15, 30, 60, 120, 240, 480, 1440, 4320)
-
-        /** Лимит ключей платежей — как в VidikonSyncWorker. */
-        private const val MAX_PAYMENT_KEYS_LIMIT = 500
 
         /** Общий lock пары start/cancel: иначе старт после отмены переживёт выход. */
         private val scheduleLock = Any()
@@ -380,7 +377,7 @@ internal fun pendingPaymentExpired(startedAt: Long, now: Long, ttlMs: Long = PAY
 /** Текущая история в том же окне, что и лимит seen. */
 internal fun paymentHistoryWindow(
     known: List<String>,
-    limit: Int = 500,
+    limit: Int = MAX_SEEN_PAYMENT_KEYS,
 ): List<String> = known.distinct().take(limit)
 
 /** Слияние seen без ключа открытой заявки. */
@@ -388,7 +385,7 @@ internal fun mergeSeenPaymentKeys(
     known: List<String>,
     seen: Set<String>,
     holdKey: String?,
-    limit: Int = 500,
+    limit: Int = MAX_SEEN_PAYMENT_KEYS,
 ): Set<String> {
     // Кандидатов берём из того же окна, что и лимит seen: иначе ключ
     // за пределами 500 снова выглядит новым. Ключи текущей истории

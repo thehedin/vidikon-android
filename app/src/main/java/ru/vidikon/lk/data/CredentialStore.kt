@@ -2,7 +2,6 @@ package ru.vidikon.lk.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
@@ -59,23 +58,6 @@ class CredentialStore(context: Context) {
         } catch (error: LinkageError) {
             // Keystore-классы отсутствуют на старых прошивках.
             null
-        }
-    }
-
-    fun save(login: String, password: String) {
-        synchronized(accessLock) {
-            val store = prefs ?: return
-            try {
-                store.edit {
-                    putString(KEY_LOGIN, login.trim())
-                    putString(KEY_PASSWORD, password)
-                }
-            } catch (exception: Exception) {
-                // Хранилище недоступно (например, ключ ещё не создан после перезагрузки) —
-                // вход продолжается, просто данные не сохранятся до следующего раза.
-            } catch (error: LinkageError) {
-                // Keystore-классы отсутствуют на старых прошивках — вход не блокируем.
-            }
         }
     }
 

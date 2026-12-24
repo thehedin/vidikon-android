@@ -30,9 +30,6 @@ object AppNotifications {
     private const val ID_PAYMENT_BASE = 1_000_000
     private const val ID_BALANCE_BASE = 2_000_000
 
-    /** Широкий диапазон: до 10 профилей, коллизия хэшей практически исключена. */
-    private const val ID_RANGE = 1_000_000
-
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

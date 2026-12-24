@@ -15,7 +15,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody
-import okio.Buffer
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.io.IOException
@@ -452,21 +451,8 @@ class VkClient {
         }
     }
 
-    private fun ResponseBody.readTextLimited(maxBytes: Long): String {
-        val buffer = Buffer()
-        var total = 0L
-        source().use { source ->
-            while (true) {
-                val read = source.read(buffer, 8192L)
-                if (read == -1L) break
-                total += read
-                if (total > maxBytes) {
-                    throw IOException("Ответ ВКонтакте слишком большой")
-                }
-            }
-        }
-        return buffer.readString(contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
-    }
+    private fun ResponseBody.readTextLimited(maxBytes: Long): String =
+        readTextLimited(maxBytes, "Ответ ВКонтакте слишком большой")
 
     private companion object {
         const val MAX_VK_BYTES = 8L * 1024 * 1024

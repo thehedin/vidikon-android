@@ -87,6 +87,9 @@ internal fun shouldClearNotificationOpenAfterSessionRestore(
 /** Срок жизни заявки на зачисление: одна константа на 72 часа. */
 internal const val PAYMENT_PENDING_TTL_MS = 72L * 60 * 60 * 1000
 
+/** Сколько ключей платежей помним в seen и в окне истории. */
+internal const val MAX_SEEN_PAYMENT_KEYS = 500
+
 /** Заявку гасим только когда зачисление уже можно показать в текущей сессии. */
 internal fun shouldClearPendingAfterCredit(
     epochCurrent: Boolean,
@@ -106,7 +109,7 @@ internal fun holdPendingPaymentActive(
 internal fun seenKeysAfterShownPayment(
     existing: Set<String>,
     shown: Payment?,
-    limit: Int = 500,
+    limit: Int = MAX_SEEN_PAYMENT_KEYS,
 ): Set<String> {
     val key = paymentKey(shown) ?: return existing
     val rest = existing.filter { it != key }.sorted()

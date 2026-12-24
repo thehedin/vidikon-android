@@ -525,7 +525,7 @@ class VidikonSyncWorker(
         // За время между проверками оплат могло быть несколько: показываем все новые,
         // объединяя их в одно уведомление.
         val holdKey = pendingHoldKey(state, payments, seen)
-        val window = paymentHistoryWindow(known, MAX_PAYMENT_KEYS).toSet()
+        val window = paymentHistoryWindow(known, MAX_SEEN_PAYMENT_KEYS).toSet()
         val fresh = payments
             .mapNotNull { payment -> paymentKey(payment)?.let { it to payment } }
             .distinctBy { it.first }
@@ -575,7 +575,7 @@ class VidikonSyncWorker(
 
     /** Свежие ключи идут первыми: лимит 500 не должен выкинуть только что показанный платёж. */
     private fun mergePaymentKeys(known: List<String>, seen: Set<String>): Set<String> =
-        mergeSeenPaymentKeys(known, seen, holdKey = null, limit = MAX_PAYMENT_KEYS)
+        mergeSeenPaymentKeys(known, seen, holdKey = null, limit = MAX_SEEN_PAYMENT_KEYS)
 
     /** Один платёж — сумма, несколько — одна общая сумма, чтобы не спамить. */
     private fun paymentText(payments: List<Payment>): String {
@@ -630,9 +630,6 @@ class VidikonSyncWorker(
 
         /** Одно уведомление о нехватке средств на общую абонплату по договору. */
         private const val BALANCE_NOTIFICATION_KEY = "agreement"
-
-        /** Сколько ключей платежей помним, чтобы не разрастаться и не терять новые. */
-        private const val MAX_PAYMENT_KEYS = 500
 
         /**
          * Общий замок постановки и отмены расписания. Без него schedule() из

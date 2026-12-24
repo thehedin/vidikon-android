@@ -119,12 +119,6 @@ internal class ProfileVault(
 
     fun clear(): Boolean = blobs.clear()
 
-    fun rawState(): String? = blobs.get(KEY_STATE)
-
-    fun rawBackup(): String? = blobs.get(KEY_BACKUP)
-
-    fun rawRescue(): String? = blobs.get(KEY_RESCUE)
-
     private fun inspectionOf(decoded: ProfileDecode): ProfileInspection {
         val backup = blobs.get(KEY_BACKUP)
         val rescue = blobs.get(KEY_RESCUE)
