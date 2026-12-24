@@ -364,9 +364,12 @@ class MainActivity : FragmentActivity() {
                     },
                     // Закрытие окна оплаты возвращает пользователя на вкладку
                     // «Баланс» — там же откроется итоговый экран.
+                    // Если deep-link ещё ждёт, запрошенную вкладку не затираем.
                     onPaymentClosedToBalance = {
-                        requestedTab.value = HomeTab.Balance
-                        requestedTabVersion.intValue += 1
+                        if (shouldResetRequestedTabOnPaymentClose(vm.uiState.notificationOpenPending)) {
+                            requestedTab.value = HomeTab.Balance
+                            requestedTabVersion.intValue += 1
+                        }
                     },
                 )
             }
@@ -1910,6 +1913,8 @@ fun HomeScreen(
         state.notificationOpenPending,
         state.paymentBusy,
         state.paymentGatewayUrl,
+        state.paymentResult,
+        state.paymentResultPending,
     ) {
         // Холодный старт: версия уже «обработана», но deep-link ещё держится —
         // применяем вкладку сразу после подтверждения сессии.
@@ -1919,8 +1924,13 @@ fun HomeScreen(
         // Из уведомления вкладку запросили до подтверждения сессии. Ждём токен,
         // иначе автологин/смена пароля перезаписали бы deep-link на «Баланс».
         if (state.token == null || state.pendingToken != null) return@LaunchedEffect
-        // Пока открыт шлюз или идёт отправка оплаты, deep-link не закрывает окно.
-        if (shouldDeferNotificationNavigation(state.paymentBusy, state.paymentGatewayUrl != null)) {
+        // Пока открыт шлюз, итог оплаты или идёт отправка, deep-link не закрывает окно.
+        if (shouldDeferNotificationNavigation(
+                state.paymentBusy,
+                state.paymentGatewayUrl != null,
+                state.paymentResult != null || state.paymentResultPending,
+            )
+        ) {
             return@LaunchedEffect
         }
         handledTabVersion.intValue = tabRequestVersion

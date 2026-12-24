@@ -4,11 +4,20 @@ import ru.vidikon.lk.data.Payment
 import ru.vidikon.lk.data.ProfileCodec
 import ru.vidikon.lk.data.SecuritySettings
 
-/** Пока идёт оплата или открыт шлюз, deep-link не должен закрывать окно. */
+/** Пока идёт оплата, открыт шлюз или итог, deep-link не должен закрывать окно. */
 internal fun shouldDeferNotificationNavigation(
     paymentBusy: Boolean,
     paymentGatewayOpen: Boolean,
-): Boolean = paymentBusy || paymentGatewayOpen
+    paymentResultOpen: Boolean = false,
+): Boolean = paymentBusy || paymentGatewayOpen || paymentResultOpen
+
+/**
+ * Закрытие окна оплаты обычно возвращает на «Баланс».
+ * Если deep-link ещё ждёт, запрошенную вкладку не затираем.
+ */
+internal fun shouldResetRequestedTabOnPaymentClose(
+    notificationOpenPending: Boolean,
+): Boolean = !notificationOpenPending
 
 internal fun tariffSubmitEnabled(
     dateAllowed: Boolean,
@@ -157,8 +166,93 @@ internal fun scopedWebViewCookieExpiry(
     cookieHeader: String?,
 ): List<Pair<String, String>> {
     if (pageUrl.isNullOrBlank() || cookieHeader.isNullOrBlank()) return emptyList()
-    return cookieHeader.split(';').mapNotNull { part ->
+    // getCookie не отдаёт Path и Domain: без них setCookie не снимет
+    // cookie с явным путём или доменом, только создаст новую host-only запись.
+    val scope = webViewCookieExpiryScope(pageUrl) ?: return emptyList()
+    return cookieHeader.split(';').flatMap { part ->
         val name = part.substringBefore('=').trim()
-        if (name.isEmpty()) null else pageUrl to "$name=; Max-Age=0"
+        if (name.isEmpty()) {
+            emptyList()
+        } else {
+            scope.expiredCookies(name).map { expired -> pageUrl to expired }
+        }
     }
+}
+
+/** Path и Domain, с которыми страница могла сохранить cookie. */
+internal data class WebViewCookieExpiryScope(
+    val paths: List<String>,
+    val domains: List<String>,
+    val secure: Boolean,
+) {
+    fun expiredCookies(name: String): List<String> {
+        val secureAttr = if (secure) "; Secure" else ""
+        val expired = mutableListOf<String>()
+        for (path in paths) {
+            // Host-only cookie: атрибут Domain не указываем.
+            expired += "$name=; Max-Age=0; Path=$path$secureAttr"
+            for (domain in domains) {
+                expired += "$name=; Max-Age=0; Path=$path; Domain=$domain$secureAttr"
+            }
+        }
+        return expired
+    }
+}
+
+internal fun webViewCookieExpiryScope(pageUrl: String): WebViewCookieExpiryScope? {
+    val parsed = parseHttpPageUrl(pageUrl) ?: return null
+    return WebViewCookieExpiryScope(
+        paths = cookieExpiryPaths(parsed.path),
+        domains = cookieExpiryDomains(parsed.host),
+        secure = parsed.https,
+    )
+}
+
+/** RFC 6265: путь по умолчанию — каталог адреса страницы. */
+internal fun defaultCookiePath(path: String): String {
+    if (path.isEmpty() || path[0] != '/') return "/"
+    val slash = path.lastIndexOf('/')
+    return if (slash <= 0) "/" else path.substring(0, slash)
+}
+
+private data class ParsedHttpPageUrl(
+    val https: Boolean,
+    val host: String,
+    val path: String,
+)
+
+private fun parseHttpPageUrl(pageUrl: String): ParsedHttpPageUrl? {
+    val trimmed = pageUrl.trim()
+    val https = trimmed.startsWith("https://", ignoreCase = true)
+    val http = trimmed.startsWith("http://", ignoreCase = true)
+    if (!https && !http) return null
+    val rest = trimmed.substringAfter("://")
+    val hostPort = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+    val host = hostPort.substringBefore(':').lowercase().trim()
+    if (host.isEmpty()) return null
+    val pathPart = rest.substringAfter(hostPort, missingDelimiterValue = "")
+        .substringBefore('?')
+        .substringBefore('#')
+    val path = pathPart.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
+    return ParsedHttpPageUrl(https = https, host = host, path = path)
+}
+
+private fun cookieExpiryPaths(path: String): List<String> {
+    val paths = linkedSetOf("/", defaultCookiePath(path))
+    if (path.length > 1) {
+        paths += if (path.endsWith("/")) path.dropLast(1).ifBlank { "/" } else path
+    }
+    return paths.toList()
+}
+
+private fun cookieExpiryDomains(host: String): List<String> {
+    // IP и односоставный хост не поднимаем к родительскому домену.
+    val labels = host.split('.')
+    val isIp = host.all { it.isDigit() || it == '.' } || host.contains(':')
+    val bases = if (isIp || labels.size < 2) {
+        listOf(host)
+    } else {
+        (0 until labels.size - 1).map { index -> labels.drop(index).joinToString(".") }
+    }
+    return bases.flatMap { domain -> listOf(domain, ".$domain") }.distinct()
 }

@@ -164,6 +164,8 @@ data class UiState(
     val paymentGatewayUrl: String? = null,
     /** Итог оплаты: крупный экран результата поверх вкладки «Баланс». */
     val paymentResult: PaymentResult? = null,
+    /** Шлюз закрыт после попытки оплаты, экран итога ещё не показан. */
+    val paymentResultPending: Boolean = false,
     val paymentSuggestedSum: String? = null,
     val promisedInfo: PromisedPaymentInfo? = null,
     val paymentBusy: Boolean = false,
@@ -1069,6 +1071,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             paymentMessageSuccess = false,
             paymentBusy = false,
             paymentGatewayUrl = null,
+            paymentResultPending = false,
         )
     }
 
@@ -1640,12 +1643,21 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * закроет тихая проверка при возвращении в приложение или срок жизни).
      */
     fun paymentWindowClosed(progressed: Boolean) {
-        uiState = uiState.copy(paymentGatewayUrl = null)
+        uiState = uiState.copy(
+            paymentGatewayUrl = null,
+            // Пока ждём итог, deep-link не применяем: иначе закрытие
+            // экрана результата вернуло бы вкладку на «Баланс».
+            paymentResultPending = progressed,
+        )
         if (!progressed) {
             clearPendingPayment(uiState.activeProfileId ?: LEGACY_PROFILE_ID)
             return
         }
         checkPendingCredit()
+        // Проверка даже не стартовала: итог не появится, deep-link больше не держим.
+        if (creditCheckJob?.isActive != true && uiState.paymentResult == null) {
+            uiState = uiState.copy(paymentResultPending = false)
+        }
     }
 
     /**
@@ -1677,79 +1689,87 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             var credited: Payment? = null
             var balanceText: String? = null
             try {
-                val payments = readSession { repository.paymentHistory() }
-                if (pendingPaymentExpired(startedAt, System.currentTimeMillis(), PAYMENT_PENDING_TTL_MS)) {
+                try {
+                    val payments = readSession { repository.paymentHistory() }
+                    if (pendingPaymentExpired(startedAt, System.currentTimeMillis(), PAYMENT_PENDING_TTL_MS)) {
+                        synchronized(notificationStateLock) {
+                            if (store.pendingPaymentStartedAt == startedAt) {
+                                store.pendingPaymentSum = null
+                                store.pendingPaymentStartedAt = 0L
+                            }
+                        }
+                        return@launch
+                    }
                     synchronized(notificationStateLock) {
-                        if (store.pendingPaymentStartedAt == startedAt) {
-                            store.pendingPaymentSum = null
-                            store.pendingPaymentStartedAt = 0L
+                        // Пока шёл запрос, заявку могли уже закрыть (опрос,
+                        // воркер): не публикуем по ней устаревший «не зачислено».
+                        if (store.pendingPaymentStartedAt != startedAt) return@launch
+                        val match = matchPendingPayment(
+                            payments = payments,
+                            seenKeys = store.seenPaymentKeys,
+                            startedAt = startedAt,
+                            expectedSum = attemptSum,
+                        )
+                        if (match != null) {
+                            credited = match
                         }
                     }
+                    if (credited != null) {
+                        val dashboard = readSession { repository.dashboard() }
+                        // Пока шёл запрос, сессию могли сменить или закрыть.
+                        // Заявку до показа результата не гасим: иначе зачисление
+                        // пропадёт вместе с устаревшей сессией.
+                        if (!shouldClearPendingAfterCredit(isCurrent(epoch), shown = true)) return@launch
+                        synchronized(notificationStateLock) {
+                            if (store.pendingPaymentStartedAt == startedAt) {
+                                store.seenPaymentKeys = seenKeysAfterShownPayment(
+                                    store.seenPaymentKeys,
+                                    credited,
+                                )
+                                store.pendingPaymentSum = null
+                                store.pendingPaymentStartedAt = 0L
+                            }
+                        }
+                        balanceText = listOfNotNull(
+                            dashboard.balance.balance,
+                            dashboard.balance.currency,
+                        ).filter { it.isNotBlank() }.joinToString(" ")
+                        // Баланс в состоянии тоже обновляем: вкладка «Баланс»
+                        // под результатом должна показывать свежую сумму.
+                        uiState = uiState.copy(
+                            balance = dashboard.balance,
+                            accounts = dashboard.accounts,
+                        )
+                    }
+                } catch (exception: SessionExpiredException) {
+                    loseSession("Сессия истекла. Войдите в кабинет снова.")
                     return@launch
+                } catch (exception: PasswordChangeRequiredException) {
+                    // Кабинет требует смену пароля: экран уже открыт, опрос не нужен.
+                    return@launch
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    // Проверка не удалась — заявка осталась, воркер догонит её сам.
                 }
-                synchronized(notificationStateLock) {
-                    // Пока шёл запрос, заявку могли уже закрыть (опрос,
-                    // воркер): не публикуем по ней устаревший «не зачислено».
-                    if (store.pendingPaymentStartedAt != startedAt) return@launch
-                    val match = matchPendingPayment(
-                        payments = payments,
-                        seenKeys = store.seenPaymentKeys,
-                        startedAt = startedAt,
-                        expectedSum = attemptSum,
-                    )
-                    if (match != null) {
-                        credited = match
-                    }
+                if (!isCurrent(epoch)) return@launch
+                uiState = uiState.copy(
+                    paymentResult = PaymentResult(
+                        credited = credited != null,
+                        amount = credited?.amount?.trim().orEmpty().ifBlank { attemptSum },
+                        balance = balanceText,
+                    ),
+                    paymentResultPending = false,
+                )
+                if (credited == null) {
+                    // Пока экран результата открыт — проверяем каждые 10 секунд.
+                    startCreditPolling(startedAt, profileId)
                 }
-                if (credited != null) {
-                    val dashboard = readSession { repository.dashboard() }
-                    // Пока шёл запрос, сессию могли сменить или закрыть.
-                    // Заявку до показа результата не гасим: иначе зачисление
-                    // пропадёт вместе с устаревшей сессией.
-                    if (!shouldClearPendingAfterCredit(isCurrent(epoch), shown = true)) return@launch
-                    synchronized(notificationStateLock) {
-                        if (store.pendingPaymentStartedAt == startedAt) {
-                            store.seenPaymentKeys = seenKeysAfterShownPayment(
-                                store.seenPaymentKeys,
-                                credited,
-                            )
-                            store.pendingPaymentSum = null
-                            store.pendingPaymentStartedAt = 0L
-                        }
-                    }
-                    balanceText = listOfNotNull(
-                        dashboard.balance.balance,
-                        dashboard.balance.currency,
-                    ).filter { it.isNotBlank() }.joinToString(" ")
-                    // Баланс в состоянии тоже обновляем: вкладка «Баланс»
-                    // под результатом должна показывать свежую сумму.
-                    uiState = uiState.copy(
-                        balance = dashboard.balance,
-                        accounts = dashboard.accounts,
-                    )
+            } finally {
+                // Итог не показали: не оставляем deep-link ждать закрытый экран.
+                if (uiState.paymentResult == null && uiState.paymentResultPending) {
+                    uiState = uiState.copy(paymentResultPending = false)
                 }
-            } catch (exception: SessionExpiredException) {
-                loseSession("Сессия истекла. Войдите в кабинет снова.")
-                return@launch
-            } catch (exception: PasswordChangeRequiredException) {
-                // Кабинет требует смену пароля: экран уже открыт, опрос не нужен.
-                return@launch
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (exception: Exception) {
-                // Проверка не удалась — заявка осталась, воркер догонит её сам.
-            }
-            if (!isCurrent(epoch)) return@launch
-            uiState = uiState.copy(
-                paymentResult = PaymentResult(
-                    credited = credited != null,
-                    amount = credited?.amount?.trim().orEmpty().ifBlank { attemptSum },
-                    balance = balanceText,
-                ),
-            )
-            if (credited == null) {
-                // Пока экран результата открыт — проверяем каждые 10 секунд.
-                startCreditPolling(startedAt, profileId)
             }
         }
     }
@@ -1860,7 +1880,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         resultDismissed = true
         resultPollJob?.cancel()
         resultPollJob = null
-        uiState = uiState.copy(paymentResult = null)
+        uiState = uiState.copy(paymentResult = null, paymentResultPending = false)
         // Фоновую проверку не отменяем: если зачисление придёт позже,
         // именно воркер покажет подтверждение.
     }
@@ -2651,6 +2671,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             paymentForm = null,
             paymentGatewayUrl = null,
             paymentResult = null,
+            paymentResultPending = false,
             paymentSuggestedSum = null,
             promisedInfo = null,
             paymentBusy = false,
