@@ -37,6 +37,43 @@ internal fun shouldApplyNonCancellableResult(
     wipeActive: Boolean,
 ): Boolean = epochCurrent && !wipeActive
 
+/** Запись профиля после входа допустима только в той же эпохе и без wipe. */
+internal fun shouldWriteProfileAfterLogin(
+    expectedEpoch: Int,
+    currentEpoch: Int,
+    wipeActive: Boolean,
+): Boolean = expectedEpoch == currentEpoch && !wipeActive
+
+/** Пока wipePending, finishSignOut держит loading = true. */
+internal fun shouldResetCommitUiAfterWipe(
+    wipePending: Boolean,
+    wipeActive: Boolean,
+): Boolean = !wipePending && !wipeActive
+
+/** profileBusy после неудачного commit снимаем только вне незавершённого выхода. */
+internal fun shouldClearProfileBusyAfterCommit(wipePending: Boolean): Boolean = !wipePending
+
+/**
+ * Отказ от смены пароля гасит deep-link. Busy и отсутствие данных для входа
+ * отказом не считаются: флаг остаётся, пока пользователь реально не отказался.
+ */
+internal fun shouldAbandonNotificationOpenOnPasswordSkip(
+    loading: Boolean,
+    hasSessionBackup: Boolean,
+    login: String,
+    password: String,
+): Boolean {
+    if (loading) return false
+    if (hasSessionBackup) return true
+    return login.isNotBlank() && password.isNotBlank()
+}
+
+/** restorePreviousSession гасит pending только после успешного чтения backup. */
+internal fun shouldClearNotificationOpenAfterSessionRestore(
+    backupPresent: Boolean,
+    profilesRead: Boolean,
+): Boolean = backupPresent && profilesRead
+
 /** Заявку гасим только когда зачисление уже можно показать в текущей сессии. */
 internal fun shouldClearPendingAfterCredit(
     epochCurrent: Boolean,
