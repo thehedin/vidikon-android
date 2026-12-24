@@ -54,7 +54,6 @@ object AppNotifications {
     }
 
     fun showNews(context: Context, text: String): Boolean {
-        val lines = text.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
         val parts = newsNotificationParts(text)
         val title = parts.first
         val body = parts.second
