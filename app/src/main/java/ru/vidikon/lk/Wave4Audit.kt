@@ -84,6 +84,9 @@ internal fun shouldClearNotificationOpenAfterSessionRestore(
     profilesRead: Boolean,
 ): Boolean = backupPresent && profilesRead
 
+/** Срок жизни заявки на зачисление: одна константа на 72 часа. */
+internal const val PAYMENT_PENDING_TTL_MS = 72L * 60 * 60 * 1000
+
 /** Заявку гасим только когда зачисление уже можно показать в текущей сессии. */
 internal fun shouldClearPendingAfterCredit(
     epochCurrent: Boolean,
@@ -96,7 +99,7 @@ internal fun shouldNotifyInsufficientFunds(unparsedRent: Boolean): Boolean = !un
 internal fun holdPendingPaymentActive(
     startedAt: Long,
     now: Long,
-    ttlMs: Long = 72L * 60 * 60 * 1000,
+    ttlMs: Long = PAYMENT_PENDING_TTL_MS,
 ): Boolean = startedAt != 0L && !pendingPaymentExpired(startedAt, now, ttlMs)
 
 /** В seen пишем только показанный платёж, а не всю текущую историю. */
