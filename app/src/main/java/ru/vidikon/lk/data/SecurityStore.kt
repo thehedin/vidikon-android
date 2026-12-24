@@ -3,6 +3,7 @@ package ru.vidikon.lk.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -165,7 +166,7 @@ class SecurityStore(context: Context) {
     fun lockoutRemainingMs(): Long = synchronized(accessLock) {
         if (ru.vidikon.lk.demo.DemoMode.isEnabled) return 0L
         val store = prefs ?: return 0L
-        (store.getLong(KEY_BLOCKED_UNTIL, 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
+        lockoutRemainingLocked(store)
     }
 
     /** Проверяет PIN. false — неверный код или пауза, true — вход разрешён. */
@@ -175,17 +176,32 @@ class SecurityStore(context: Context) {
         // лимит попыток на пустое поле нельзя.
         if (!isValidPin(pin)) return false
         val store = prefs ?: return false
+        if (lockoutRemainingLocked(store) > 0L) return false
         val now = System.currentTimeMillis()
-        if (now < store.getLong(KEY_BLOCKED_UNTIL, 0L)) return false
         val ok = runCatching { verifyLocked(store, pin) }.getOrDefault(false)
         if (ok) resetPinFailuresLocked(store) else notePinFailureLocked(store, now)
         ok
     }
 
+    private fun lockoutRemainingLocked(store: SharedPreferences): Long = pinLockoutRemainingMs(
+        nowElapsed = SystemClock.elapsedRealtime(),
+        nowWall = System.currentTimeMillis(),
+        blockedUntilElapsed = store.getLong(KEY_BLOCKED_UNTIL_ELAPSED, 0L),
+        blockedUntilWall = store.getLong(KEY_BLOCKED_UNTIL, 0L),
+        elapsedMark = store.getLong(KEY_BLOCKED_ELAPSED_MARK, 0L),
+        delayMs = store.getLong(KEY_BLOCKED_DELAY, 0L),
+    )
+
     @SuppressLint("ApplySharedPref", "UseKtx")
     private fun resetPinFailuresLocked(store: SharedPreferences) {
         // commit: пауза должна пережить и kill процесса.
-        store.edit().remove(KEY_FAILED_ATTEMPTS).remove(KEY_BLOCKED_UNTIL).commit()
+        store.edit()
+            .remove(KEY_FAILED_ATTEMPTS)
+            .remove(KEY_BLOCKED_UNTIL)
+            .remove(KEY_BLOCKED_UNTIL_ELAPSED)
+            .remove(KEY_BLOCKED_ELAPSED_MARK)
+            .remove(KEY_BLOCKED_DELAY)
+            .commit()
     }
 
     @SuppressLint("ApplySharedPref", "UseKtx")
@@ -201,9 +217,13 @@ class SecurityStore(context: Context) {
             failures < 20 -> 600_000L
             else -> 1_800_000L
         }
+        val elapsed = SystemClock.elapsedRealtime()
         store.edit()
             .putInt(KEY_FAILED_ATTEMPTS, failures)
             .putLong(KEY_BLOCKED_UNTIL, if (delay > 0) now + delay else 0L)
+            .putLong(KEY_BLOCKED_UNTIL_ELAPSED, if (delay > 0) elapsed + delay else 0L)
+            .putLong(KEY_BLOCKED_ELAPSED_MARK, if (delay > 0) elapsed else 0L)
+            .putLong(KEY_BLOCKED_DELAY, delay)
             .commit()
     }
 
@@ -288,6 +308,9 @@ class SecurityStore(context: Context) {
         private const val KEY_HASH = "hash"
         private const val KEY_FAILED_ATTEMPTS = "pin_failed_attempts"
         private const val KEY_BLOCKED_UNTIL = "pin_blocked_until"
+        private const val KEY_BLOCKED_UNTIL_ELAPSED = "pin_blocked_until_elapsed"
+        private const val KEY_BLOCKED_ELAPSED_MARK = "pin_blocked_elapsed_mark"
+        private const val KEY_BLOCKED_DELAY = "pin_blocked_delay"
         private const val KEY_BIOMETRIC = "biometric"
         private const val KEY_PIN_WAS_ENABLED = "pin_was_enabled"
 
@@ -330,4 +353,25 @@ class SecurityStore(context: Context) {
         private fun decode(value: String): ByteArray =
             runCatching { Base64.decode(value, Base64.NO_WRAP) }.getOrDefault(ByteArray(0))
     }
+}
+
+/**
+ * Остаток паузы PIN: в той же загрузке — elapsedRealtime, после ребута —
+ * стенные часы, но не дольше исходной паузы, чтобы откат часов не растянул её.
+ */
+internal fun pinLockoutRemainingMs(
+    nowElapsed: Long,
+    nowWall: Long,
+    blockedUntilElapsed: Long,
+    blockedUntilWall: Long,
+    elapsedMark: Long,
+    delayMs: Long,
+): Long {
+    if (blockedUntilWall <= 0L && blockedUntilElapsed <= 0L) return 0L
+    val rebooted = elapsedMark > 0L && nowElapsed < elapsedMark
+    if (!rebooted && blockedUntilElapsed > 0L) {
+        return (blockedUntilElapsed - nowElapsed).coerceAtLeast(0L)
+    }
+    val wallLeft = (blockedUntilWall - nowWall).coerceAtLeast(0L)
+    return if (delayMs > 0L) wallLeft.coerceAtMost(delayMs) else wallLeft
 }
