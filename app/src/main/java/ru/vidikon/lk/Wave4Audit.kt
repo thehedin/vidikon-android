@@ -200,6 +200,12 @@ internal fun logoutConfirmWarnsFullWipe(text: String): Boolean =
 
 internal fun paymentResultCloseSwitchesToBalance(): Boolean = true
 
+/** Demo не ставит и не выполняет фоновые проверки кабинета. */
+internal fun shouldRunBackgroundCabinetWork(
+    demoEnabled: Boolean,
+    wipePending: Boolean,
+): Boolean = !demoEnabled && !wipePending
+
 internal fun overlayDialogsAllowed(appLocked: Boolean): Boolean = !appLocked
 
 internal fun notificationSettingsScrollEnabled(): Boolean = true
