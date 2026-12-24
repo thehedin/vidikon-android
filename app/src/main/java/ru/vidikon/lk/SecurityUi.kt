@@ -42,9 +42,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
@@ -71,6 +72,7 @@ import ru.vidikon.lk.data.SecurityStore
  * Экран входа по PIN: показывается при холодном запуске приложения поверх
  * контента, поэтому автовход и загрузка данных выполняются «за замком».
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AppLockScreen(
     store: SecurityStore,
@@ -183,7 +185,12 @@ fun AppLockScreen(
                     }
                 }
             }
-            .onPreviewKeyEvent { lockModalPolicy(locked = true).consumeHardwareKeys }
+            // Клавиши кнопок (Enter/Space/DPAD) не глотаем: они должны
+            // дойти до цифр PIN и «Забыли PIN-код». Уход фокуса наружу
+            // отменяем, чтобы фокус не вернулся на контент под замком.
+            .focusProperties {
+                exit = { FocusRequester.Cancel }
+            }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
@@ -321,6 +328,7 @@ fun AppLockScreen(
  * Fail-closed экран: настройки PIN есть, но прочитать их не удалось.
  * Не показываем содержимое приложения и не предлагаем ввод PIN — только сброс.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun SecurityStorageCorruptedScreen(
     onWipe: () -> Unit,
@@ -345,7 +353,9 @@ private fun SecurityStorageCorruptedScreen(
                     }
                 }
             }
-            .onPreviewKeyEvent { lockModalPolicy(locked = true).consumeHardwareKeys }
+            .focusProperties {
+                exit = { FocusRequester.Cancel }
+            }
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
