@@ -60,6 +60,20 @@ class PendingPaymentHoldTest {
     }
 
     @Test
+    fun `fresh candidates stay inside the seen window and keep current history keys`() {
+        val known = (1..501).map { "id:$it" }
+        assertEquals(500, paymentHistoryWindow(known).size)
+        assertFalse("id:501" in paymentHistoryWindow(known))
+
+        val seen = known.take(500).toSet()
+        val merged = mergeSeenPaymentKeys(known, seen = seen, holdKey = null, limit = 500)
+        assertEquals(500, merged.size)
+        assertTrue("id:1" in merged)
+        assertTrue("id:500" in merged)
+        assertFalse("id:501" in merged)
+    }
+
+    @Test
     fun `processing payment stays out of seen until credited`() {
         val processing = Payment(
             date = "15 декабря 2026",
