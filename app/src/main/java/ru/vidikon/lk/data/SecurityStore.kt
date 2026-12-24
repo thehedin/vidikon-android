@@ -230,29 +230,15 @@ class SecurityStore(context: Context) {
      * true — настройки точно стёрты; false — хранилище недоступно, защиту
      * нельзя считать снятой.
      */
-    @SuppressLint("UseKtx", "ApplySharedPref")
     fun clear(): Boolean = synchronized(accessLock) {
-        val store = prefs
-        if (store != null) {
-            val cleared = runCatching { store.edit().clear().commit() }.getOrDefault(false)
-            if (cleared) {
-                // Переоткрываем хранилище: после clear старый экземпляр
-                // не должен отдавать уже стёртые ключи из памяти.
-                prefsCache.invalidate()
-                cachedSettings = SecuritySettings()
-                return true
-            }
-        }
-        // Хранилище повреждено: обычная очистка не работает. Удаляем файл
-        // вместе с его keyset — при следующем запуске он создастся пустым.
-        if (deletePreferenceFiles(appContext, FILE_NAME)) {
-            prefsCache.invalidate()
-            storeGeneration++
-            seenGeneration = storeGeneration
-            cachedSettings = SecuritySettings()
-            return true
-        }
-        false
+        // Удаляем файл целиком: edit().clear() оставляет живой
+        // EncryptedSharedPreferences, который может вернуть старый PIN.
+        if (!deleteSharedPreferenceStore(appContext, FILE_NAME)) return false
+        prefsCache.invalidate()
+        storeGeneration++
+        seenGeneration = storeGeneration
+        cachedSettings = SecuritySettings()
+        true
     }
 
     companion object {

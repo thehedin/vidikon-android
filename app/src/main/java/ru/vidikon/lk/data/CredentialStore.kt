@@ -1,6 +1,5 @@
 package ru.vidikon.lk.data
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
@@ -80,32 +79,14 @@ class CredentialStore(context: Context) {
         }
     }
 
-    @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен: выход должен быть подтверждённым.
     fun clear(): Boolean = synchronized(accessLock) {
-        val store = prefs
-        val cleared = try {
-            store?.edit()?.clear()?.commit() == true
-        } catch (exception: Exception) {
-            false
-        } catch (error: LinkageError) {
-            // Keystore-классы недоступны на старых прошивках.
-            false
-        }
-        if (cleared) {
-            prefsCache.invalidate()
-            true
-        } else {
-            // Хранилище через API не очистить: файл мог остаться на диске
-            // (например, от прошлой версии ОС) — удаляем и сообщаем реальный
-            // результат.
-            val deleted = deletePreferenceFiles(appContext, FILE_NAME)
-            if (deleted) {
-                prefsCache.invalidate()
-                storeGeneration++
-                seenGeneration = storeGeneration
-            }
-            deleted
-        }
+        // Удаляем файл, а не только чистим живой экземпляр: иначе старый
+        // логин может вернуться из памяти EncryptedSharedPreferences.
+        if (!deleteSharedPreferenceStore(appContext, FILE_NAME)) return false
+        prefsCache.invalidate()
+        storeGeneration++
+        seenGeneration = storeGeneration
+        true
     }
 
     private companion object {
