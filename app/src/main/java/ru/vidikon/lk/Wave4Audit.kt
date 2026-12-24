@@ -37,6 +37,15 @@ internal fun shouldApplyNonCancellableResult(
     wipeActive: Boolean,
 ): Boolean = epochCurrent && !wipeActive
 
+/** Шлюз оплаты открываем только в той же эпохе и без wipe. */
+internal fun shouldPublishPaymentGateway(
+    epochCurrent: Boolean,
+    wipeActive: Boolean,
+): Boolean = epochCurrent && !wipeActive
+
+/** Заявку на зачисление не пишем, если полный выход уже начался. */
+internal fun shouldRememberPendingPayment(wipeActive: Boolean): Boolean = !wipeActive
+
 /** Запись профиля после входа допустима только в той же эпохе и без wipe. */
 internal fun shouldWriteProfileAfterLogin(
     expectedEpoch: Int,

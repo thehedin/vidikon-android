@@ -1595,29 +1595,39 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // до перерисовки: не создаём вторую платёжную сессию.
         if (uiState.paymentBusy) return
         val epoch = sessionEpoch
+        val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
+        // Busy ставим синхронно: иначе второй тап успевает стартовать
+        // ещё один POST до первого кадра корутины.
+        uiState = uiState.copy(
+            paymentBusy = true,
+            paymentMessage = null,
+            paymentMessageSuccess = false,
+        )
         sessionScope.launch {
-            uiState = uiState.copy(
-                paymentBusy = true,
-                paymentMessage = null,
-                paymentMessageSuccess = false,
-            )
             try {
-                val url = repository.submitPayment(sum, email)
-                // POST неотменяемый: выход или смена сессии могли пройти,
-                // пока кабинет уже создал платёжную сессию.
-                if (!shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())) {
-                    uiState = uiState.copy(paymentBusy = false)
+                // POST и запись заявки нельзя бросать отменой: кабинет уже
+                // мог создать платёжную сессию.
+                val url = withContext(NonCancellable) {
+                    val submitted = repository.submitPayment(sum, email)
+                    if (shouldRememberPendingPayment(isWipeActive())) {
+                        rememberPendingPayment(sum, profileId)
+                    }
+                    submitted
+                }
+                if (!shouldPublishPaymentGateway(isCurrent(epoch), isWipeActive())) {
+                    if (isCurrent(epoch)) {
+                        uiState = uiState.copy(paymentBusy = false)
+                    }
                     return@launch
                 }
-                // Шлюз принят заявку: фиксируем её до зачисления и открываем
-                // нативное окно оплаты вместо системного браузера.
-                rememberPendingPayment(sum)
                 uiState = uiState.copy(paymentBusy = false, paymentGatewayUrl = url)
             } catch (exception: SessionExpiredException) {
+                if (!isCurrent(epoch)) return@launch
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     paymentBusy = false,
                     paymentMessage = exception.message ?: "Не удалось начать оплату",
@@ -1635,12 +1645,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Заявка ждёт зачисления: сумма и время отправки хранятся в состоянии абонента. */
-    private fun rememberPendingPayment(sum: String) {
-        val profileId = uiState.activeProfileId ?: LEGACY_PROFILE_ID
+    private fun rememberPendingPayment(
+        sum: String,
+        profileId: String = uiState.activeProfileId ?: LEGACY_PROFILE_ID,
+    ) {
+        if (!shouldRememberPendingPayment(isWipeActive())) return
         val store = NotificationStateStore(getApplication(), profileId)
         // Под тем же lock, что и wipe: иначе заявка могла записаться уже
         // после очистки данных и пережить полный выход.
         synchronized(notificationStateLock) {
+            if (!shouldRememberPendingPayment(isWipeActive())) return
             store.pendingPaymentSum = sum.trim()
             store.pendingPaymentStartedAt = System.currentTimeMillis()
         }
@@ -2020,14 +2034,23 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             uiState = uiState.copy(paymentMessage = "Данные обещанного платежа не загружены")
             return
         }
+        val epoch = sessionEpoch
+        uiState = uiState.copy(
+            paymentBusy = true,
+            paymentMessage = null,
+            paymentMessageSuccess = false,
+        )
         sessionScope.launch {
-            uiState = uiState.copy(
-                paymentBusy = true,
-                paymentMessage = null,
-                paymentMessageSuccess = false,
-            )
             try {
-                repository.submitPromisedPayment(info, sum)
+                withContext(NonCancellable) {
+                    repository.submitPromisedPayment(info, sum)
+                }
+                if (!isCurrent(epoch) || isWipeActive()) {
+                    if (isCurrent(epoch)) {
+                        uiState = uiState.copy(paymentBusy = false)
+                    }
+                    return@launch
+                }
                 // Платёж уже проведён: ошибка последующего обновления истории
                 // не должна выглядеть как неудачная оплата и провоцировать повтор.
                 uiState = uiState.copy(
@@ -2038,6 +2061,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 val result = attemptOrNull {
                     repository.payments(uiState.periodFrom, uiState.periodTo)
                 }
+                if (!isCurrent(epoch)) return@launch
                 if (result != null) {
                     uiState = uiState.copy(
                         payments = result.items,
@@ -2045,10 +2069,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             } catch (exception: SessionExpiredException) {
+                if (!isCurrent(epoch)) return@launch
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     paymentBusy = false,
                     paymentMessage = exception.message ?: "Не удалось провести обещанный платеж",
