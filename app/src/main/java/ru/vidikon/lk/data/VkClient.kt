@@ -59,12 +59,20 @@ class VkClient {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            ru.vidikon.lk.demo.DemoMode.intercept(chain.request())
+                ?: chain.proceed(chain.request())
+        }
         .build()
 
     private val linkClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            ru.vidikon.lk.demo.DemoMode.intercept(chain.request())
+                ?: chain.proceed(chain.request())
+        }
         // Редиректы ведём вручную (resolveVkLink): автоматически OkHttp шёл бы
         // по любому адресу, и приложение само делало бы запрос на чужой хост.
         .followRedirects(false)

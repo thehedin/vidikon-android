@@ -54,6 +54,7 @@ import ru.vidikon.lk.data.VkPost
 import ru.vidikon.lk.data.VoluntaryBlockForm
 import ru.vidikon.lk.data.VoluntaryBlockPreview
 import ru.vidikon.lk.data.VoluntaryBlockResult
+import ru.vidikon.lk.demo.DemoMode
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -345,6 +346,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     fun initialize() {
         if (initialized) return
         initialized = true
+        // Demo открывает кабинет вымышленным абонентом и не трогает хранилище.
+        if (DemoMode.isEnabled) {
+            initializeDemo()
+            return
+        }
         val epoch = sessionEpoch
         viewModelScope.launch {
             val startup = withContext(Dispatchers.IO) { loadStartupState() }
@@ -398,6 +404,20 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+    }
+
+    /** Кабинет на фикстурах: без чтения хранилища, PIN и фоновых проверок. */
+    private fun initializeDemo() {
+        val profile = DemoMode.profile()
+        uiState = uiState.copy(
+            savedProfiles = listOf(profile),
+            activeProfileId = profile.id,
+            profilesLoaded = true,
+            profilesDamaged = false,
+            profilesUnreadable = false,
+            wipePending = false,
+        )
+        login(profile.login, profile.password, auto = true, silent = true)
     }
 
     /** Тап по уведомлению: держим deep-link, пока не подтвердится сессия. */
@@ -548,8 +568,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val result = loginWithRetry(login, password, retry = auto)) {
                     is LoginResult.Success -> {
-                        val saved = withContext(Dispatchers.IO) {
-                            saveProfileAfterLogin(login, password)
+                        val saved = if (DemoMode.isEnabled) {
+                            val profile = DemoMode.profile()
+                            ProfileState(listOf(profile), profile.id)
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                saveProfileAfterLogin(login, password)
+                            }
                         }
                         if (!isCurrent(epoch)) return@launch
                         if (saved.activeFor(login) == null) {
@@ -2582,8 +2607,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             // к абоненту после выхода и повторного входа без смерти процесса.
             profilesLoaded = true,
             token = result.token,
-            greetingActive = hadNoSession,
-            greetingFromAutoLogin = hadNoSession && greetingFromAuto,
+            greetingActive = hadNoSession && !DemoMode.isEnabled,
+            greetingFromAutoLogin = hadNoSession && greetingFromAuto && !DemoMode.isEnabled,
             balance = result.balance,
             accounts = result.accounts,
             payments = emptyList(),
@@ -2615,8 +2640,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             activeProfileId = saved.activeId,
         )
         // После выхода работа могла быть отменена — возвращаем расписание.
-        viewModelScope.launch(Dispatchers.IO) {
-            VidikonSyncWorker.schedule(getApplication())
+        // Demo не ставит фоновые проверки: они пошли бы в живой кабинет.
+        if (!DemoMode.isEnabled) {
+            viewModelScope.launch(Dispatchers.IO) {
+                VidikonSyncWorker.schedule(getApplication())
+            }
         }
         return true
     }
@@ -2676,6 +2704,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         loadGenerationAtStart: Int,
     ) {
         if (loadGenerationAtStart != loadGeneration) return
+        // Demo не пишет снимок в EncryptedSharedPreferences.
+        if (DemoMode.isEnabled) return
         val sessionLogin = uiState.sessionLogin.orEmpty()
         if (sessionLogin.isBlank()) return
         val activeId = withContext(Dispatchers.IO) {
@@ -2911,6 +2941,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         successMessage: String? = null,
         onFinished: (() -> Unit)? = null,
     ) {
+        // Demo не стирает сохранённые профили: выход только закрывает вымышленную сессию.
+        if (DemoMode.isEnabled) {
+            repository.logout()
+            repository = VidikonRepository()
+            initializeDemo()
+            onFinished?.invoke()
+            return
+        }
         finishSignOut(message, successMessage, onFinished)
     }
 

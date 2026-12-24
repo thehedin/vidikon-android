@@ -202,6 +202,7 @@ import ru.vidikon.lk.data.SecurityStore
 import ru.vidikon.lk.data.ServiceAccount
 import ru.vidikon.lk.data.VoluntaryBlockForm
 import ru.vidikon.lk.data.VoluntaryBlockPreview
+import ru.vidikon.lk.demo.DemoMode
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -315,6 +316,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Флаг demo читаем только в debug: release extra не включает.
+        if (BuildConfig.DEBUG) {
+            DemoMode.enableFromIntent(intent)
+        }
         AppNotifications.createChannels(this)
         // Расписание фоновых проверок ставит модель после чтения профилей
         // (VidikonViewModel.initialize): после полного выхода проверок быть
@@ -371,6 +376,9 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (BuildConfig.DEBUG) {
+            DemoMode.enableFromIntent(intent)
+        }
         // A plain launcher resume must not reset the current tab and subscreen
         // back to Balance; bump versions only for a real notification deep-link.
         if (intent.hasExtra(AppNotifications.EXTRA_OPEN_TAB)) {
@@ -4619,20 +4627,62 @@ fun SupportContent(
 
         // Elementor + reCAPTCHA v3: форма работает только внутри WebView.
         if (showChat) {
-            SiteWebView(
-                url = SupportLinks.FORM_URL,
-                profileKey = profileKey,
-                existing = webView,
-                onWebViewCreated = onWebViewCreated,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                onCanGoBackChanged = onCanGoBackChanged,
-            )
+            if (DemoMode.isEnabled) {
+                DemoSupportWebView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    onWebViewCreated = onWebViewCreated,
+                )
+            } else {
+                SiteWebView(
+                    url = SupportLinks.FORM_URL,
+                    profileKey = profileKey,
+                    existing = webView,
+                    onWebViewCreated = onWebViewCreated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    onCanGoBackChanged = onCanGoBackChanged,
+                )
+            }
         } else {
             Box(modifier = Modifier.fillMaxWidth().weight(1f))
         }
     }
+}
+
+/** Локальная страница поддержки в demo: WebView не открывает vidikon.tv. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun DemoSupportWebView(
+    modifier: Modifier = Modifier,
+    onWebViewCreated: (WebView) -> Unit,
+) {
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean = true
+                }
+                loadDataWithBaseURL(
+                    null,
+                    DemoMode.supportHtml(),
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+                onWebViewCreated(this)
+            }
+        },
+    )
 }
 
 // JavaScript нужен только для формы поддержки с reCAPTCHA v3.
