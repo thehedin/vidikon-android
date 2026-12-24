@@ -229,6 +229,13 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun demoAndWipeSkipBackgroundCabinetWork() {
+        assertFalse(shouldRunBackgroundCabinetWork(demoEnabled = true, wipePending = false))
+        assertFalse(shouldRunBackgroundCabinetWork(demoEnabled = false, wipePending = true))
+        assertTrue(shouldRunBackgroundCabinetWork(demoEnabled = false, wipePending = false))
+    }
+
+    @Test
     fun webViewCookieCleanupStaysOnThePageUrl() {
         val expired = scopedWebViewCookieExpiry(
             pageUrl = "https://pay.example/form",

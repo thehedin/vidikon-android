@@ -38,6 +38,8 @@ class PaymentCheckWorker(
         // Каналы могли не создаться, если воркер запустился до первого
         // открытия приложения.
         AppNotifications.createChannels(applicationContext)
+        // Demo не ходит в кабинет и не ставит фоновые проверки.
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return@withContext Result.success()
         // Полный выход уже начался: кабинет и уведомления не трогаем.
         if (WipeState.isPending(applicationContext)) return@withContext Result.success()
         if (!NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) {
@@ -240,7 +242,7 @@ class PaymentCheckWorker(
         }
 
         private fun schedule(context: Context, step: Int) {
-            if (WipeState.isPending(context)) return
+            if (WipeState.isPending(context) || ru.vidikon.lk.demo.DemoMode.isEnabled) return
             val request = OneTimeWorkRequestBuilder<PaymentCheckWorker>()
                 .setInitialDelay(CHECK_DELAYS_MINUTES[step].toLong(), TimeUnit.MINUTES)
                 .setConstraints(
@@ -253,6 +255,7 @@ class PaymentCheckWorker(
             synchronized(scheduleLock) {
                 // Повторная проверка под lock: cancel мог пройти после первой.
                 if (WipeState.isPending(context)) return
+                if (ru.vidikon.lk.demo.DemoMode.isEnabled) return
                 WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                     WORK_NAME,
                     ExistingWorkPolicy.REPLACE,

@@ -62,6 +62,8 @@ class VidikonSyncWorker(
         // Каналы могли не создать, если воркер запустился до первого открытия
         // приложения, или пользователь удалил их в настройках Android.
         AppNotifications.createChannels(applicationContext)
+        // Demo не ходит в кабинет и не ставит фоновые проверки.
+        if (ru.vidikon.lk.demo.DemoMode.isEnabled) return@withContext Result.success()
         // Полный выход уже начался: не трогаем кабинет и уведомления, чтобы
         // не показать данные удаляемого абонента после очистки.
         if (WipeState.isPending(applicationContext)) return@withContext Result.success()
@@ -690,6 +692,7 @@ class VidikonSyncWorker(
             // Маркер выхода записывается до очистки: если он на диске,
             // расписание не возвращаем — его поставит следующий успешный вход.
             if (WipeState.isPending(context)) return
+            if (ru.vidikon.lk.demo.DemoMode.isEnabled) return
             val request = PeriodicWorkRequestBuilder<VidikonSyncWorker>(1, TimeUnit.HOURS)
                 .setConstraints(
                     Constraints.Builder()

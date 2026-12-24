@@ -24,7 +24,16 @@ object DemoMode {
         private set
 
     fun enableFromIntent(intent: Intent?) {
-        isEnabled = intent?.getBooleanExtra(EXTRA, false) == true
+        latch(intent?.getBooleanExtra(EXTRA, false) == true)
+    }
+
+    /** Demo держится до конца процесса: intent без extra его не снимает. */
+    internal fun latch(requested: Boolean) {
+        if (requested) isEnabled = true
+    }
+
+    internal fun resetForTest() {
+        isEnabled = false
     }
 
     fun profile(): Profile = Profile(
