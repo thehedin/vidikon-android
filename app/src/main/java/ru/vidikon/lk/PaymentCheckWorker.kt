@@ -411,6 +411,7 @@ internal fun paymentIsCredited(status: String?): Boolean {
     if (value.isEmpty()) return false
     if (listOf(
             "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен",
+            "не принят", "не выполнен", "не провед",
             "возврат", "отказ", "ожида", "обработ",
         ).any { value.contains(it) }
     ) {
@@ -426,6 +427,7 @@ internal fun paymentIsRejected(status: String?): Boolean {
     if (value.isEmpty()) return false
     return listOf(
         "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен",
+        "не принят", "не выполнен", "не провед",
         "возврат", "отказ",
     ).any { value.contains(it) }
 }

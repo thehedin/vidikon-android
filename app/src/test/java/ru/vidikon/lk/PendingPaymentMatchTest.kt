@@ -1,7 +1,9 @@
 package ru.vidikon.lk
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.vidikon.lk.data.Payment
 import java.util.Calendar
@@ -119,6 +121,22 @@ class PendingPaymentMatchTest {
             "8",
             matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt)?.paymentId,
         )
+    }
+
+    @Test
+    fun `отрицание известных статусов зачисления не закрывает заявку`() {
+        // «выполнен»/«принят»/«провед» входят в положительные маркеры, поэтому
+        // «Не выполнен» без отдельной проверки отказа закрывал бы заявку.
+        for (status in listOf("Не выполнен", "Не принят", "Не проведён", "Не проведен")) {
+            val payments = listOf(
+                payment("15 декабря 2026", "100,00", paymentId = "8", status = status),
+            )
+            assertNull(
+                matchPendingPayment(payments, seenKeys = emptySet(), startedAt = startedAt),
+            )
+            assertFalse(paymentIsCredited(status))
+            assertTrue(paymentIsRejected(status))
+        }
     }
 
     @Test
