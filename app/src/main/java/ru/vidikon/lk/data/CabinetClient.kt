@@ -1526,13 +1526,29 @@ private fun normalizeAlert(text: String): String =
         .trim()
         .replace(Regex("""\s+"""), " ")
 
-private fun errorText(html: String): String? {
+internal fun errorText(html: String): String? {
     val doc = Jsoup.parse(html)
     // .page-message не берём: это общий баннер, в нём бывает и успех.
     return listOf(".alert-error", ".error", ".errorSummary")
         .firstNotNullOfOrNull { selector ->
-            normalizeAlert(doc.selectFirst(selector)?.text().orEmpty()).takeIf { it.isNotEmpty() }
+            doc.select(selector)
+                .firstOrNull { node -> selector != ".error" || visibleError(node) }
+                ?.let { normalizeAlert(it.text()) }
+                ?.takeIf { it.isNotEmpty() }
         }
+}
+
+/** Скрытый .error в шаблоне кабинета не должен перекрывать живую ошибку. */
+internal fun visibleError(node: Element): Boolean {
+    var current: Element? = node
+    while (current != null) {
+        if (current.hasAttr("hidden")) return false
+        val style = current.attr("style").lowercase().replace(" ", "")
+        if (style.contains("display:none") || style.contains("visibility:hidden")) return false
+        if (current.hasClass("hidden") || current.hasClass("hide")) return false
+        current = current.parent()
+    }
+    return true
 }
 
 /** Страница с кодом 200, но с текстом ошибки вместо данных. */

@@ -169,4 +169,14 @@ class CabinetNetworkFixTest {
             ),
         )
     }
+
+    @Test
+    fun hiddenErrorBlockIsIgnored() {
+        val html = """
+            <div class="error" style="display:none">Старая скрытая ошибка</div>
+            <div class="error">Недостаточно средств</div>
+        """.trimIndent()
+        assertEquals("Недостаточно средств", errorText(html))
+        assertNull(errorText("""<div class="error" hidden>Скрыто</div>"""))
+    }
 }
