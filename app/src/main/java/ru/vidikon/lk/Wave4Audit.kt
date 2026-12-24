@@ -44,6 +44,15 @@ internal fun shouldWriteProfileAfterLogin(
     wipeActive: Boolean,
 ): Boolean = expectedEpoch == currentEpoch && !wipeActive
 
+/** Пока wipePending, finishSignOut держит loading = true. */
+internal fun shouldResetCommitUiAfterWipe(
+    wipePending: Boolean,
+    wipeActive: Boolean,
+): Boolean = !wipePending && !wipeActive
+
+/** profileBusy после неудачного commit снимаем только вне незавершённого выхода. */
+internal fun shouldClearProfileBusyAfterCommit(wipePending: Boolean): Boolean = !wipePending
+
 /** Заявку гасим только когда зачисление уже можно показать в текущей сессии. */
 internal fun shouldClearPendingAfterCredit(
     epochCurrent: Boolean,

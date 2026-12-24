@@ -56,6 +56,16 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun commitDuringWipeKeepsSignOutLoadingAndBusy() {
+        assertFalse(shouldResetCommitUiAfterWipe(wipePending = true, wipeActive = true))
+        assertFalse(shouldResetCommitUiAfterWipe(wipePending = true, wipeActive = false))
+        assertFalse(shouldResetCommitUiAfterWipe(wipePending = false, wipeActive = true))
+        assertTrue(shouldResetCommitUiAfterWipe(wipePending = false, wipeActive = false))
+        assertFalse(shouldClearProfileBusyAfterCommit(wipePending = true))
+        assertTrue(shouldClearProfileBusyAfterCommit(wipePending = false))
+    }
+
+    @Test
     fun unparsedRentDoesNotClaimInsufficientFunds() {
         assertFalse(shouldNotifyInsufficientFunds(unparsedRent = true))
         assertTrue(shouldNotifyInsufficientFunds(unparsedRent = false))
