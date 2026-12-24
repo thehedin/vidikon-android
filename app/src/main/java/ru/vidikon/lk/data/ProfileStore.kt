@@ -190,6 +190,10 @@ class ProfileStore(context: Context) {
     fun resetDamaged(): ProfileInspection? = synchronized(accessLock) {
         val vault = vaultOrNull() ?: return null
         if (!vault.resetDamaged()) return null
+        // Файл целиком не удаляем: в нём остаются rescue и backup.
+        // Переоткрываем EncryptedSharedPreferences, иначе старый экземпляр
+        // может снова отдать повреждённые значения из памяти.
+        reopenStore()
         inspectLocked().also { if (it.readable) lastKnown = it.state }
     }
 
@@ -200,30 +204,21 @@ class ProfileStore(context: Context) {
     }
 
     /** Полное удаление профилей. true — данные точно стёрты. */
-    @SuppressLint("UseKtx", "ApplySharedPref") // commit нужен, чтобы знать, сохранились ли данные.
     fun clear(): Boolean = synchronized(accessLock) {
-        val store = prefs
-        if (store != null) {
-            val cleared = runCatching { store.edit().clear().commit() }.getOrDefault(false)
-            if (cleared) {
-                lastKnown = ProfileState()
-                return true
-            }
-        }
-        // Хранилище не читается/не пишется (сбой Keystore, повреждённый XML):
-        // обычная очистка невозможна, а wipe не должен застревать навсегда.
-        // Удаляем файл целиком вместе с его ключами, как это делает
-        // SecurityStore.clear() — данные абонентов важнее сохранения отказа.
-        if (deletePreferenceFiles(appContext, FILE_NAME)) {
-            // Старый экземпляр сбрасываем и сразу разрешаем открыть новый файл:
-            // иначе после выхода в том же процессе нельзя сохранить абонента.
-            prefsCache.invalidate()
-            storeGeneration++
-            seenGeneration = storeGeneration
-            lastKnown = ProfileState()
-            return true
-        }
-        false
+        // Удаляем файл, а не только чистим живой экземпляр: иначе после
+        // выхода старые профили могут вернуться из памяти EncryptedSharedPreferences.
+        if (!deleteSharedPreferenceStore(appContext, FILE_NAME)) return false
+        reopenStore()
+        lastKnown = ProfileState()
+        true
+    }
+
+    /** Сбрасывает кэш и поколение, чтобы следующий доступ открыл файл заново. */
+    private fun reopenStore() {
+        prefsCache.invalidate()
+        storeGeneration++
+        seenGeneration = storeGeneration
+        lastKnown = null
     }
 
     /**

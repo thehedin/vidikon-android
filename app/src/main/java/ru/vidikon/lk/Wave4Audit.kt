@@ -50,7 +50,8 @@ internal fun seenKeysAfterShownPayment(
     limit: Int = 500,
 ): Set<String> {
     val key = paymentKey(shown) ?: return existing
-    return (listOf(key) + existing.sorted()).distinct().take(limit).toSet()
+    val rest = existing.filter { it != key }.sorted()
+    return (listOf(key) + rest).take(limit).toSet()
 }
 
 /**
