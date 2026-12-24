@@ -85,7 +85,7 @@
   <tr>
     <td align="center"><img src="docs/screenshots/android/10-news.jpg" width="250" alt="Новости"><br>Новости</td>
     <td align="center"><img src="docs/screenshots/android/11-help.jpg" width="250" alt="Помощь"><br>Помощь</td>
-    <td></td>
+    <td align="center"><img src="docs/screenshots/android/12-security.jpg" width="250" alt="Безопасность"><br>Безопасность</td>
   </tr>
 </table>
 
