@@ -91,4 +91,44 @@ class NotificationDeepLinkTest {
             ),
         )
     }
+
+    @Test
+    fun waitsWhileAutoLoginWipeOrDamagedProfiles() {
+        assertFalse(
+            shouldStartNotificationLogin(
+                token = null,
+                alreadyAttempted = false,
+                pendingToken = null,
+                loading = false,
+                profileBusy = false,
+                profilesLoaded = true,
+                hasActiveProfile = true,
+                autoLoggingIn = true,
+            ),
+        )
+        assertFalse(
+            shouldStartNotificationLogin(
+                token = null,
+                alreadyAttempted = false,
+                pendingToken = null,
+                loading = false,
+                profileBusy = false,
+                profilesLoaded = true,
+                hasActiveProfile = true,
+                wipePending = true,
+            ),
+        )
+        assertFalse(
+            shouldStartNotificationLogin(
+                token = null,
+                alreadyAttempted = false,
+                pendingToken = null,
+                loading = false,
+                profileBusy = false,
+                profilesLoaded = true,
+                hasActiveProfile = true,
+                profilesDamaged = true,
+            ),
+        )
+    }
 }
