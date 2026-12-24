@@ -2608,20 +2608,31 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 profileStore.state()
             }
         } ?: run {
-            // Wipe уже начался: временный клиент не должен остаться залогиненным,
-            // а экран — в profileBusy до перезапуска.
-            next.logout()
-            uiState = uiState.copy(
-                loading = false,
-                profileBusy = false,
-            )
+            // Wipe уже начался: временный клиент не должен остаться залогиненным.
+            // logout нельзя бросать отменой sessionScope — иначе cookie next
+            // останутся в памяти после выхода.
+            withContext(NonCancellable) { next.logout() }
+            // finishSignOut уже выставил loading = true: не гасим его, пока
+            // очистка не закончена. profileBusy снимаем только вне wipe.
+            if (shouldResetCommitUiAfterWipe(uiState.wipePending, isWipeActive())) {
+                uiState = uiState.copy(
+                    loading = false,
+                    profileBusy = false,
+                )
+            } else if (shouldClearProfileBusyAfterCommit(uiState.wipePending)) {
+                uiState = uiState.copy(profileBusy = false)
+            }
             return
         }
         if (saved.activeFor(target.login) == null) {
             // Не подменяем текущую сессию, если активный профиль не записался.
-            next.logout()
+            withContext(NonCancellable) { next.logout() }
             uiState = uiState.copy(
-                profileBusy = false,
+                profileBusy = if (shouldClearProfileBusyAfterCommit(uiState.wipePending)) {
+                    false
+                } else {
+                    uiState.profileBusy
+                },
                 profileMessage = "Не удалось сохранить активный профиль",
             )
             return
