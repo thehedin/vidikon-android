@@ -3523,8 +3523,9 @@ private fun SnapshotBalancePage(profile: Profile) {
         Text(
             text = if (profile.updatedAt > 0L) {
                 val formatted = remember(profile.updatedAt) {
-                    SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-                        .format(java.util.Date(profile.updatedAt))
+                    SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).apply {
+                        timeZone = TimeZone.getTimeZone("Europe/Moscow")
+                    }.format(java.util.Date(profile.updatedAt))
                 }
                 "Сохранённые данные от $formatted. Баланс обновится после переключения."
             } else {
@@ -3596,21 +3597,37 @@ fun BalanceContent(
     }
 }
 
-private fun daysUntilNextCharge(): Int {
-    val today = Calendar.getInstance()
-    val start = Calendar.getInstance().apply {
-        time = today.time
+internal fun daysUntilNextCharge(calendar: Calendar = cabinetCalendar()): Int {
+    val today = calendar
+    val start = (calendar.clone() as Calendar).apply {
+        timeInMillis = today.timeInMillis
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
     }
-    val next = Calendar.getInstance().apply {
+    val next = (calendar.clone() as Calendar).apply {
         clear()
         set(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1, 1)
     }
     val diff = next.timeInMillis - start.timeInMillis
     return maxOf(1, Math.round(diff / 86_400_000.0).toInt())
+}
+
+internal fun cabinetTodayDdMmYyyy(calendar: Calendar = cabinetCalendar()): String = String.format(
+    Locale.ROOT,
+    "%02d.%02d.%04d",
+    calendar.get(Calendar.DAY_OF_MONTH),
+    calendar.get(Calendar.MONTH) + 1,
+    calendar.get(Calendar.YEAR),
+)
+
+internal fun voluntaryStartSelectable(
+    utcTimeMillis: Long,
+    calendar: Calendar = cabinetCalendar(),
+): Boolean {
+    val today = voluntaryStartDateMillis(cabinetTodayDdMmYyyy(calendar)) ?: return true
+    return utcTimeMillis in (today + DAY_MILLIS)..(today + 10 * DAY_MILLIS)
 }
 
 private fun pluralDays(days: Int): String = when {
@@ -4096,20 +4113,8 @@ fun VoluntaryBlockContent(
     // чтобы не отправить заведомо неприемлемую дату.
     val selectableStartDates = remember {
         object : SelectableDates {
-            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                val calendar = Calendar.getInstance()
-                val today = voluntaryStartDateMillis(
-                    String.format(
-                        Locale.ROOT,
-                        "%02d.%02d.%04d",
-                        calendar.get(Calendar.DAY_OF_MONTH),
-                        calendar.get(Calendar.MONTH) + 1,
-                        calendar.get(Calendar.YEAR),
-                    ),
-                ) ?: return true
-                return utcTimeMillis in
-                    (today + DAY_MILLIS)..(today + 10 * DAY_MILLIS)
-            }
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                voluntaryStartSelectable(utcTimeMillis)
         }
     }
     val initialStartMillis = remember(form?.startDate) {

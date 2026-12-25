@@ -75,12 +75,14 @@ private fun formatDate(calendar: Calendar): String = String.format(
  * (так выглядит начало блокировки и подтверждение), а не ISO из прежней версии.
  */
 fun voluntaryEndDate(startDate: String, durationDays: Int): String {
-    val date = runCatching { SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).parse(startDate) }.getOrNull()
-        ?: return ""
-    val calendar = Calendar.getInstance()
+    val moscow = TimeZone.getTimeZone("Europe/Moscow")
+    val date = runCatching {
+        SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).apply { timeZone = moscow }.parse(startDate)
+    }.getOrNull() ?: return ""
+    val calendar = cabinetCalendar()
     calendar.time = date
     calendar.add(Calendar.DAY_OF_MONTH, durationDays)
-    return SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).format(calendar.time)
+    return SimpleDateFormat("dd.MM.yyyy", Locale.ROOT).apply { timeZone = moscow }.format(calendar.time)
 }
 
 fun voluntaryStartDate(millis: Long): String =
@@ -93,15 +95,15 @@ fun voluntaryStartDateMillis(date: String): Long? =
             .parse(date)?.time
     }.getOrNull()
 
-private fun defaultPeriod(): Pair<String, String> {
-    val calendar = Calendar.getInstance()
-    val to = formatDate(calendar)
-    calendar.add(Calendar.MONTH, -3)
-    return formatDate(calendar) to to
+internal fun historyDefaultPeriod(calendar: Calendar = cabinetCalendar()): Pair<String, String> {
+    val moscow = calendar.clone() as Calendar
+    val to = formatDate(moscow)
+    moscow.add(Calendar.MONTH, -3)
+    return formatDate(moscow) to to
 }
 
 /** Начальный период считается один раз на оба поля (иначе расходится на границе суток). */
-private val initialPeriod = defaultPeriod()
+private val initialPeriod = historyDefaultPeriod()
 
 /**
  * Сколько раз пробуем автоматический вход при старте/из уведомления.

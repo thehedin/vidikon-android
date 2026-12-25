@@ -23,6 +23,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
@@ -140,7 +141,9 @@ class VkClient {
         } ?: return emptyList()
 
         val items = wall.get("items") as? JsonArray ?: return emptyList()
-        val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale("ru"))
+        val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply {
+            timeZone = TimeZone.getTimeZone("Europe/Moscow")
+        }
 
         return items.mapNotNull { element ->
             if (!element.isJsonObject) return@mapNotNull null

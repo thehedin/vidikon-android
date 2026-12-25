@@ -120,6 +120,7 @@ import ru.vidikon.lk.MarketProductContent
 import ru.vidikon.lk.MarketProductsContent
 import ru.vidikon.lk.R
 import ru.vidikon.lk.VidikonViewModel
+import ru.vidikon.lk.cabinetCalendar
 import ru.vidikon.lk.data.ConnectClient
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -459,7 +460,7 @@ fun SplashView(modifier: Modifier = Modifier) {
 private enum class DayPart { MORNING, DAY, EVENING }
 
 private fun dayPartNow(): DayPart {
-    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    val hour = cabinetCalendar().get(java.util.Calendar.HOUR_OF_DAY)
     return when (hour) {
         in 5..11 -> DayPart.MORNING
         in 12..16 -> DayPart.DAY
