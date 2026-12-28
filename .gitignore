@@ -1,0 +1,33 @@
+# Gradle / Android
+.gradle/
+build/
+*.apk
+*.aab
+.env
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+
+# Локальный JDK (в репозиторий не входит)
+tools/
+
+# Ключ подписи и пароли — только локально и в CI-секретах
+keys/
+*.jks
+*.keystore
+keystore.properties
+
+# Временные и резервные копии, локальные логи
+*.bak
+*.orig
+*.log
+*~
+.kotlin/
+
+# macOS
+.DS_Store

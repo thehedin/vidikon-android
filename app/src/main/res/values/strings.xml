@@ -1,0 +1,55 @@
+<resources>
+    <!-- Имя, которое увидит пользователь в меню Android и на экране установки. -->
+    <string name="app_name">Видикон</string>
+
+    <string name="login_hint">Логин</string>
+    <string name="password_hint">Пароль</string>
+    <string name="login_button">Войти</string>
+
+    <!-- Экран приветствия до входа. -->
+    <string name="welcome_title">Добро пожаловать</string>
+    <string name="welcome_login_button">Войти</string>
+    <string name="action_become_client">Стать клиентом</string>
+    <string name="action_become_client_hint">Оставить заявку на подключение</string>
+    <string name="action_tariffs">Тарифы Видикон</string>
+    <string name="action_tariffs_hint">Интернет и ТВ для вашего дома</string>
+    <string name="action_connection_check">Проверка адреса</string>
+    <string name="action_connection_check_hint">Введите свой адрес, и мы проверим, можно ли к вам подключить услуги Видикон</string>
+
+    <!-- Экран логина (новый дизайн). -->
+    <string name="login_screen_title">Вход</string>
+    <string name="forgot_password">Забыли пароль?</string>
+    <string name="forgot_password_phone">+7 (4912) 709-709</string>
+    <string name="saved_profiles_title">Сохранённые абоненты</string>
+    <string name="profiles_damaged_banner">Часть сохранённых абонентов повреждена</string>
+    <string name="profiles_damaged_title">Сохранённые абоненты повреждены</string>
+    <string name="profiles_damaged_text">Часть сохранённых абонентов повреждена. Пока вы не примете решение, приложение не будет перезаписывать эти данные. Копия остаётся в зашифрованном хранилище и содержит пароли — её нельзя выгрузить открытым файлом.</string>
+    <string name="profiles_damaged_survivors">Сейчас можно показать абонентов: %1$d.</string>
+    <string name="profiles_damaged_none">Ни одного абонента прочитать не удалось.</string>
+    <string name="profiles_damaged_save_copy">Сохранить копию</string>
+    <string name="profiles_damaged_copy_saved">Копия уже сохранена в зашифрованном хранилище.</string>
+    <string name="profiles_damaged_continue">Продолжить без повреждённых</string>
+    <string name="profiles_damaged_reset">Сбросить</string>
+    <string name="profiles_damaged_restore">Восстановить копию</string>
+    <string name="profiles_damaged_reset_confirm">Сбросить список абонентов? Сырая копия будет сохранена в зашифрованном хранилище, после этого можно восстановить её.</string>
+
+    <string name="change_password_title">Смена пароля</string>
+    <string name="new_password_hint">Новый пароль</string>
+    <string name="confirm_password_hint">Подтверждение пароля</string>
+    <string name="change_password_button">Сменить пароль</string>
+
+    <string name="tab_balance">Баланс</string>
+    <string name="tab_payments">Платежи</string>
+    <string name="tab_services">Услуги</string>
+    <string name="tab_notifications">Новости</string>
+    <string name="tab_support">Помощь</string>
+    <string name="tab_security">PIN</string>
+
+    <string name="balance_title">Баланс</string>
+    <string name="payments_title">Платежи</string>
+    <string name="payment_history_title">История платежей</string>
+    <string name="services_title">Тарифы и услуги</string>
+    <string name="notifications_title">Новости</string>
+    <string name="support_title">Помощь</string>
+    <string name="security_title">Безопасность</string>
+</resources>

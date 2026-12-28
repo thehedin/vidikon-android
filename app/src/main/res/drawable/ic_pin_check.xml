@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Пин с галочкой: «проверили — можно подключить». -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2C8.14,2 5,5.14 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13C19,5.14 15.86,2 12,2zM7,9c0,-2.76 2.24,-5 5,-5s5,2.24 5,5c0,2.88 -2.88,7.19 -5,9.88C9.92,16.26 7,11.86 7,9zM10.44,12.5L8,10.06l1.41,-1.41 1.03,1.03 3.13,-3.12L15,8l-4.56,4.5z" />
+</vector>

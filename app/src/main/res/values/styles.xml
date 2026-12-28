@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Vidikon" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#1565C0</item>
+        <item name="android:colorAccent">#1565C0</item>
+        <item name="android:statusBarColor">#0D47A1</item>
+    </style>
+</resources>
