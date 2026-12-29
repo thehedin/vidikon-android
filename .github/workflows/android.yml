@@ -85,7 +85,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.pack.outputs.version }}
-          BUILD: ${{ steps.pack.outputs.build }}
         run: |
           TAG="v$VERSION"
           SHA="${GITHUB_SHA:0:7}"
@@ -93,15 +92,13 @@ jobs:
           NOTES=$(printf '%s\n' \
             "**Видикон — личный кабинет для Android**" \
             "" \
-            "Подписанный релизный APK для установки на телефон." \
-            "" \
             "### Установка" \
             "1. Скачайте \`Vidikon-$VERSION.apk\` ниже." \
             "2. Разрешите установку приложений из неизвестных источников" \
             "   (Настройки → Безопасность → Установка неизвестных приложений)." \
             "3. Откройте скачанный файл и подтвердите установку." \
             "" \
-            "- Версия: $VERSION (versionCode $BUILD)" \
+            "- Версия: $VERSION" \
             "- Коммит: \`$SHA\`" \
             "- Минимум: Android 7.0 (API 24)" \
             "- SHA-256: \`$CHECKSUM\`")
@@ -113,7 +110,7 @@ jobs:
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Видикон для Android — версия $VERSION (сборка $BUILD)" \
+              --title "Видикон для Android — версия $VERSION" \
               --notes "$NOTES" \
               "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
           fi
