@@ -2567,6 +2567,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun startAddSession(temporary: Profile) {
         val backup = captureSessionBackup()
         restartSessionScope()
+        val expectedEpoch = sessionEpoch
         sessionScope.launch {
             uiState = uiState.copy(
                 profileBusy = true,
@@ -2580,7 +2581,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         saveProfileAfterLogin(
                             temporary.login,
                             temporary.password,
-                            expectedEpoch = sessionEpoch,
+                            expectedEpoch = expectedEpoch,
                         )
                     }
                     if (saved.activeFor(temporary.login) == null) {

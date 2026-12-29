@@ -272,8 +272,10 @@ class CabinetClient {
         // Cookie старой сессии не стираем заранее: при сетевом сбое
         // reauthenticate должен оставить текущую сессию рабочей. Кэш
         // кабинета от прежней сессии недействителен в любом случае.
-        cachedDashboard = null
-        agreementId = null
+        invalidateDashboardIfCurrent(startedEpoch)
+        synchronized(sessionLock) {
+            if (sessionEpoch.isCurrent(startedEpoch)) agreementId = null
+        }
         var start = fetch("/")
         var csrf = csrfFrom(start.html)
         // Если кабинет уже открыт старой сессией, форму входа не покажут:
@@ -384,7 +386,7 @@ class CabinetClient {
         }
         // Успешный вход закрывает прежние токены смены пароля этой сессии.
         clearPendingChanges()
-        cachedDashboard = dashboard
+        rememberDashboardIfCurrent(startedEpoch, dashboard)
         return LoginResult.Success(UUID.randomUUID().toString(), dashboard.balance, dashboard.accounts)
     }
 
@@ -578,7 +580,7 @@ class CabinetClient {
         val startedEpoch = sessionEpoch.current()
         try {
             // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
-            cachedDashboard = null
+            invalidateDashboardIfCurrent(startedEpoch)
             val dashboard = dashboard()
             if (!continuePasswordEpochCurrent(startedEpoch, sessionEpoch.current())) {
                 return@withLock LoginResult.Failure("Сессия кабинета сброшена")
@@ -673,7 +675,7 @@ class CabinetClient {
         // Ответ не содержит ни формы, ни страницы входа. Это может быть 200-я
         // страница ошибки или промежуточный экран, поэтому успех не считаем
         // доказанным: проверяем новый пароль свежим входом.
-        cachedDashboard = null
+        invalidateDashboardIfCurrent(startedEpoch)
         return loginAfterPasswordChange(
             loginName = loginName,
             newPassword = newPassword,
@@ -695,13 +697,14 @@ class CabinetClient {
         cachedDashboard?.let { return it }
         val started = sessionEpoch.current()
         val loaded = loadDashboard()
-        if (sessionEpoch.isCurrent(started)) cachedDashboard = loaded
+        rememberDashboardIfCurrent(started, loaded)
         return loaded
     }
 
     suspend fun payments(from: String? = null, to: String? = null): PaymentsResponse {
+        val startedEpoch = sessionEpoch.current()
         // История запрашивается и после зачисления: кэш кабинета устарел.
-        cachedDashboard = null
+        invalidateDashboardIfCurrent(startedEpoch)
         val history = fetch(historyUrl("/api.php?r=payment/history", from, to))
         if (looksLikeLogin(history)) throw SessionExpiredException()
         ensureNotPasswordChange(history)
@@ -723,8 +726,9 @@ class CabinetClient {
      * полный payments() тянет ещё и историю обещанных платежей.
      */
     suspend fun paymentHistory(): List<Payment> {
+        val startedEpoch = sessionEpoch.current()
         // История запрашивается и после зачисления: кэш кабинета устарел.
-        cachedDashboard = null
+        invalidateDashboardIfCurrent(startedEpoch)
         val history = fetch(historyUrl("/api.php?r=payment/history", null, null))
         if (looksLikeLogin(history)) throw SessionExpiredException()
         ensureNotPasswordChange(history)
@@ -764,6 +768,7 @@ class CabinetClient {
      * куда пользователь вводит данные карты уже в системном браузере.
      */
     suspend fun submitPayment(sum: String, email: String): String {
+        val startedEpoch = sessionEpoch.current()
         val amount = cabinetAmount(sum)
             ?: throw IllegalStateException("Неверная сумма платежа")
         // Чек по закону отправляется на email, поэтому пустой адрес не принимаем
@@ -802,7 +807,7 @@ class CabinetClient {
             !finalUrl.host.equals(BASE_HOST, ignoreCase = true)
         if (externalGateway) {
             // После оплаты баланс и история изменятся: кэш больше не актуален.
-            cachedDashboard = null
+            invalidateDashboardIfCurrent(startedEpoch)
             return page.url
         }
         // Ответ остался на внутреннем адресе кабинета: это не шлюз, а форма
@@ -815,6 +820,7 @@ class CabinetClient {
 
     /** Подтверждает обещанный платёж на ту же сумму, что и на сайте кабинета. */
     suspend fun submitPromisedPayment(info: PromisedPaymentInfo, sum: String) {
+        val startedEpoch = sessionEpoch.current()
         val amount = cabinetAmount(sum)
             ?: throw IllegalStateException("Неверная сумма платежа")
         val csrf = info.csrf ?: throw IllegalStateException("Не удалось получить CSRF-токен платежа")
@@ -834,7 +840,7 @@ class CabinetClient {
         if (looksLikeLogin(page)) throw SessionExpiredException()
         ensureNotPasswordChange(page)
         if (promisedPaymentSucceeded(page.html, page.url)) {
-            cachedDashboard = null
+            invalidateDashboardIfCurrent(startedEpoch)
             return
         }
         throw IllegalStateException(errorText(page.html) ?: "Не удалось провести обещанный платеж")
@@ -909,6 +915,7 @@ class CabinetClient {
      * запрос браузера, а не POST с телом.
      */
     suspend fun submitTariffChange(vgid: String, tarid: String, date: String): String {
+        val startedEpoch = sessionEpoch.current()
         val url = fullUrl("/api.php").newBuilder()
             .addQueryParameter("params[4][changetime]", date)
             .addQueryParameter("yt0", "Сменить")
@@ -929,7 +936,7 @@ class CabinetClient {
             )
         }
         // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
-        cachedDashboard = null
+        invalidateDashboardIfCurrent(startedEpoch)
         return "Смена тарифного плана запланирована"
     }
 
@@ -1066,6 +1073,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     }
 
     suspend fun confirmVoluntaryBlock(preview: VoluntaryBlockPreview): VoluntaryBlockResult {
+        val startedEpoch = sessionEpoch.current()
         val csrf = preview.csrf ?: return VoluntaryBlockResult.Failure("Не удалось получить CSRF-токен")
         // Без исходного значения поля подтверждения кабинет может создать
         // блокировку по своим правилам. Это необратимо — лучше отказаться.
@@ -1106,7 +1114,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         }
         errorText(page.html)?.let { return VoluntaryBlockResult.Failure(it) }
         voluntaryBlockSuccessMessage(page.html)?.let {
-            cachedDashboard = null
+            invalidateDashboardIfCurrent(startedEpoch)
             return VoluntaryBlockResult.Success(it)
         }
         // Заголовок «Запланированные блокировки» есть и на обычной форме шага 1,
@@ -1143,6 +1151,27 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         pendingChanges.clear()
         cachedDashboard = null
         agreementId = null
+    }
+
+    /** Инвалидирует кэш кабинета, только если запрос ещё принадлежит текущей сессии. */
+    private fun invalidateDashboardIfCurrent(startedEpoch: Int) {
+        synchronized(sessionLock) {
+            if (sessionEpoch.isCurrent(startedEpoch)) cachedDashboard = null
+        }
+    }
+
+    /** Сохраняет кэш кабинета, только если запрос ещё принадлежит текущей сессии. */
+    private fun rememberDashboardIfCurrent(startedEpoch: Int, dashboard: Dashboard) {
+        synchronized(sessionLock) {
+            if (sessionEpoch.isCurrent(startedEpoch)) cachedDashboard = dashboard
+        }
+    }
+
+    /** Сохраняет номер договора, только если запрос ещё принадлежит текущей сессии. */
+    private fun rememberAgreementIdIfCurrent(startedEpoch: Int, value: String?) {
+        synchronized(sessionLock) {
+            if (sessionEpoch.isCurrent(startedEpoch)) agreementId = value
+        }
     }
 
     /**
@@ -1245,7 +1274,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     internal fun pendingCsrfForTest(token: String): String? = pendingChange(token)?.csrf
 
     internal fun rememberDashboardForTest(started: Int, dashboard: Dashboard) {
-        if (sessionEpoch.isCurrent(started)) cachedDashboard = dashboard
+        rememberDashboardIfCurrent(started, dashboard)
     }
 
     internal fun cachedDashboardForTest(): Dashboard? = cachedDashboard
@@ -1303,7 +1332,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         // В кэш попадает только выбранный или единственный договор: первый
         // пункт списка при нескольких договорах уводил платёж и блокировку.
         val parsed = parseAccountMeta(page.html).agrmid
-        if (sessionEpoch.isCurrent(started)) agreementId = parsed
+        rememberAgreementIdIfCurrent(started, parsed)
         return parsed ?: throw IllegalStateException("Не удалось определить номер договора")
     }
 
@@ -1324,7 +1353,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
     private suspend fun buildDashboard(indexHtml: String): Dashboard {
         val meta = parseAccountMeta(indexHtml)
         val started = sessionEpoch.current()
-        if (sessionEpoch.isCurrent(started)) meta.agrmid?.let { agreementId = it }
+        rememberAgreementIdIfCurrent(started, meta.agrmid)
         val accounts = if (meta.url != null && meta.crf != null && meta.agrmid != null) {
             try {
                 val grid = submit(

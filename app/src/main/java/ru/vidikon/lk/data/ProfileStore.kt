@@ -207,13 +207,14 @@ class ProfileStore(context: Context) {
     fun clear(): Boolean = synchronized(accessLock) {
         // Удаляем файл, а не только чистим живой экземпляр: иначе после
         // выхода старые профили могут вернуться из памяти EncryptedSharedPreferences.
-        var deleted = false
-        try {
-            deleted = deleteSharedPreferenceStore(appContext, FILE_NAME)
-        } finally {
-            // Даже при частичном сбое живой экземпляр не должен отдать старые профили.
+        val deleted = try {
+            deleteSharedPreferenceStore(appContext, FILE_NAME)
+        } catch (_: Exception) {
+            false
+        }
+        if (deleted) {
             resetLiveStoreAfterDelete(
-                deleteSucceeded = deleted,
+                deleteSucceeded = true,
                 invalidateCache = { prefsCache.invalidate() },
                 bumpGeneration = {
                     storeGeneration++
@@ -222,6 +223,8 @@ class ProfileStore(context: Context) {
                 resetMemory = { lastKnown = null },
             )
         }
+        // При частичном сбое не затираем in-memory состояние: caller получит false и сможет
+        // показать ошибку, не теряя последний известный снимок для восстановления/повтора.
         deleted
     }
 

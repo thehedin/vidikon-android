@@ -56,7 +56,7 @@
 
 Готовый подписанный APK всегда лежит в свежем релизе:
 
-**https://github.com/thehedin/vidikon-android/releases/tag/latest**
+**https://github.com/thehedin/vidikon-android/releases/latest**
 
 1. Скачайте `Vidikon-X.Y.Z.apk` из раздела Assets.
 2. Разрешите установку из неизвестных источников.
@@ -117,7 +117,7 @@ keyPassword=…
 
 GitHub Actions, [`.github/workflows/android.yml`](.github/workflows/android.yml):
 на каждый пуш в `main` — unit-тесты, подписанный release-APK, проверка
-подписи и публикация в релиз `latest` с контрольной суммой SHA-256.
+подписи и публикация в релиз версии (`vX.Y.Z`) с контрольной суммой SHA-256.
 
 ## Структура
 

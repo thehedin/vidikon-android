@@ -81,18 +81,19 @@ jobs:
             Vidikon-*.apk.sha256
 
       - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.pack.outputs.version }}
           BUILD: ${{ steps.pack.outputs.build }}
         run: |
-          TAG=latest
+          TAG="v$VERSION"
           SHA="${GITHUB_SHA:0:7}"
           CHECKSUM=$(sha256sum "Vidikon-$VERSION.apk" | cut -d' ' -f1)
           NOTES=$(printf '%s\n' \
             "**Видикон — личный кабинет для Android**" \
             "" \
-            "Подписанный APK для установки на телефон." \
+            "Подписанный релизный APK для установки на телефон." \
             "" \
             "### Установка" \
             "1. Скачайте \`Vidikon-$VERSION.apk\` ниже." \
@@ -104,10 +105,15 @@ jobs:
             "- Коммит: \`$SHA\`" \
             "- Минимум: Android 7.0 (API 24)" \
             "- SHA-256: \`$CHECKSUM\`")
-          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes >/dev/null 2>&1 || true
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Видикон для Android — версия $VERSION (сборка $BUILD)" \
-            --notes "$NOTES" \
-            "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
+          # Фиксированный релиз версии: не удаляем старые релизы и не перетираем чужие.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Видикон для Android — версия $VERSION (сборка $BUILD)" --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Видикон для Android — версия $VERSION (сборка $BUILD)" \
+              --notes "$NOTES" \
+              "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
+          fi
