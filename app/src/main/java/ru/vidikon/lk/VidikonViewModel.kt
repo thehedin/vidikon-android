@@ -2267,11 +2267,16 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     private fun runProfileRecovery(io: () -> RecoveryOutcome) {
         if (uiState.profileRecoveryBusy || uiState.wipePending) return
+        val epoch = sessionEpoch
         uiState = uiState.copy(profileRecoveryBusy = true, profileRecoveryMessage = null)
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 writeIfNotWiping { io() }
             }
+            // Полный выход мог сменить эпоху и очистить хранилище, пока шла
+            // запись: не применяем старую инспекцию, не логинимся по старому
+            // паролю и не снимаем чужой profileRecoveryBusy.
+            if (!isCurrent(epoch)) return@launch
             if (outcome == null) {
                 uiState = uiState.copy(profileRecoveryBusy = false)
                 return@launch
@@ -2454,6 +2459,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             }
             if (id != loaded.activeId) {
                 val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }
+                if (!isCurrent(epoch)) return@launch
                 if (state == null || state.profiles.any { it.id == id }) {
                     uiState = uiState.copy(
                         profileBusy = false,
@@ -2467,6 +2473,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         AppNotifications.cancelProfile(getApplication(), id)
                     }
                 }
+                // Полный выход мог очистить список профилей, пока шло удаление:
+                // устаревшее состояние не возвращает абонентов в UI.
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     profileBusy = false,
                     savedProfiles = state.profiles,

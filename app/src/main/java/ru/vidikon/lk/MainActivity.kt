@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Patterns
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -478,19 +479,41 @@ fun VidikonApp(
     }
     val scope = rememberCoroutineScope()
 
+    val protectionEnabled = securitySettings.enabled || securitySettings.corrupted
+    // Система снимает снимок для Recents до ON_STOP: защищаем окно уже на
+    // ON_PAUSE, иначе карточка в недавних может показать кабинет под PIN.
+    var secureWindow by remember { mutableStateOf(false) }
+    val hostView = LocalView.current
+    DisposableEffect(hostView, secureWindow) {
+        val window = if (hostView.isInEditMode) null else hostView.context.findActivity()?.window
+        if (secureWindow) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { }
+    }
+
     // Возвращение на передний план: заявка на оплату могла дождаться
     // зачисления, пока процесс был закрыт, — проверяем сразу.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, protectionEnabled) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.onAppResumed()
-            if (event == Lifecycle.Event.ON_STOP) {
-                // Уход в фон запирает сразу (если защита включена): PIN
-                // защищает не только холодный старт.
-                if (securitySettings.enabled || securitySettings.corrupted) {
-                    AppLockSession.unlocked = false
-                    appLocked = true
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    vm.onAppResumed()
+                    secureWindow = protectionEnabled && !AppLockSession.unlocked
                 }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (protectionEnabled) secureWindow = true
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    // Уход в фон запирает сразу (если защита включена): PIN
+                    // защищает не только холодный старт.
+                    if (protectionEnabled) {
+                        AppLockSession.unlocked = false
+                        appLocked = true
+                        secureWindow = true
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -505,6 +528,7 @@ fun VidikonApp(
             // Контент до этого не показывался, поэтому решение о замке можно
             // принять только сейчас. Повреждённое хранилище всегда запирает.
             appLocked = loaded.corrupted || (loaded.enabled && !AppLockSession.unlocked)
+            secureWindow = appLocked
             securityLoaded = true
         }
     }
@@ -512,6 +536,7 @@ fun VidikonApp(
     val unlockApp: () -> Unit = {
         AppLockSession.unlocked = true
         appLocked = false
+        secureWindow = false
     }
 
     val refreshSecurity: () -> Unit = {
@@ -522,10 +547,12 @@ fun VidikonApp(
                 // Защиту нельзя прочитать — не оставляем приложение открытым.
                 appLocked = true
                 AppLockSession.unlocked = false
+                secureWindow = true
             } else if (updated.enabled && !appLocked) {
                 // Настройки меняют из уже открытого приложения: включение входа
                 // по PIN не должно внезапно запирать экран при следующем повороте.
                 AppLockSession.unlocked = true
+                secureWindow = false
             }
         }
     }
@@ -539,6 +566,7 @@ fun VidikonApp(
             val locked = updated.corrupted || updated.enabled
             appLocked = locked
             AppLockSession.unlocked = !locked
+            secureWindow = locked
         }
     }
 
