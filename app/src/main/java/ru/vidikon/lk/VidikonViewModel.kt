@@ -660,6 +660,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             return@launch
                         }
                         if (!applySessionSuccess(login, password, result, saved)) {
+                            if (!isCurrent(epoch)) return@launch
                             uiState = uiState.copy(
                                 loading = false,
                                 autoLoggingIn = false,
@@ -875,6 +876,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         saveProfileAfterLogin(login, password, expectedEpoch = epoch)
                     }
                     if (!applySessionSuccess(login, password, continued, saved)) {
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(
                             loading = false,
                             message = "Не удалось сохранить профиль после входа",
@@ -2663,13 +2665,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
                     adoptRepository(start.repository)
-                    applySessionSuccess(
+                    val applied = applySessionSuccess(
                         login = temporary.login,
                         password = temporary.password,
                         result = start.result,
                         saved = saved,
                     )
-                    loadAll()
+                    if (applied && isCurrent(expectedEpoch)) loadAll()
                 }
                 is SessionStart.NeedsPasswordChange ->
                     openForcedPasswordChange(temporary, start, backup, expectedEpoch = expectedEpoch)
@@ -2889,14 +2891,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         saved: ProfileState,
     ): Boolean {
         val active = saved.activeFor(login)
-        if (isWipeActive() || active == null) {
+        if (isWipeActive()) return false
+        if (active == null) {
             // Не оставляем экран в busy: иначе он замирает до перезапуска,
-            // особенно если вызывающий проигнорировал false.
-            uiState = uiState.copy(
-                loading = false,
-                profileBusy = false,
-                autoLoggingIn = false,
-            )
+            // особенно если вызывающий проигнорировал false. Под lock от wipe
+            // проверяем ещё раз, чтобы не сбросить тот самый loading.
+            synchronized(wipeWriteLock) {
+                if (isWipeActive()) return false
+                uiState = uiState.copy(
+                    loading = false,
+                    profileBusy = false,
+                    autoLoggingIn = false,
+                )
+            }
             return false
         }
         // Приветствие — только при переходе «нет сессии → сессия»; выставляем

@@ -4934,7 +4934,7 @@ private fun PaymentGatewayScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colorResource(R.color.vidikon_blue))
+                .background(colorResource(R.color.vidikon_blue_dark))
                 .statusBarsPadding()
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
