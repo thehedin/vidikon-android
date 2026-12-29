@@ -45,6 +45,11 @@ class PaymentCheckWorker(
         if (!NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) {
             return@withContext Result.success()
         }
+        // Так же, как в VidikonSyncWorker: при выключенном master не входим
+        // в кабинет и не ставим повторные проверки.
+        if (!NotificationStateStore(applicationContext).preferences().master) {
+            return@withContext Result.success()
+        }
         val step = inputData.getInt(KEY_STEP, 0)
         val stillPending = checkPendingPayments()
         if (stillPending && step + 1 < CHECK_DELAYS_MINUTES.size) {

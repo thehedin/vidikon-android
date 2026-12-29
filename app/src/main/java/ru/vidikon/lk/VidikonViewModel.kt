@@ -848,9 +848,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             // Флаг ставим синхронно: restorePreviousSession сразу обнуляет
             // sessionBackup, и без него второй тап шёл бы в ветку нового входа.
             uiState = uiState.copy(loading = true)
+            val epoch = sessionEpoch
             sessionScope.launch {
                 if (sessionBackup == null) {
-                    uiState = uiState.copy(loading = false)
+                    if (isCurrent(epoch)) uiState = uiState.copy(loading = false)
                     return@launch
                 }
                 restorePreviousSession()
@@ -893,24 +894,31 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         applySessionSuccess(login, password, result, saved)
                     }
 
-                    is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
-                        loading = false,
-                        pendingToken = result.pendingToken,
-                        passwordChangeForm = result.form,
-                        sessionLogin = login,
-                        sessionPassword = password,
-                        message = (continued as? LoginResult.Failure)?.message
-                            ?: "Кабинет снова запросил смену пароля",
-                    )
+                    is LoginResult.PasswordChangeRequired -> {
+                        if (!isCurrent(epoch)) return@launch
+                        uiState = uiState.copy(
+                            loading = false,
+                            pendingToken = result.pendingToken,
+                            passwordChangeForm = result.form,
+                            sessionLogin = login,
+                            sessionPassword = password,
+                            message = (continued as? LoginResult.Failure)?.message
+                                ?: "Кабинет снова запросил смену пароля",
+                        )
+                    }
 
-                    is LoginResult.Failure -> uiState = uiState.copy(
-                        loading = false,
-                        message = result.message,
-                    )
+                    is LoginResult.Failure -> {
+                        if (!isCurrent(epoch)) return@launch
+                        uiState = uiState.copy(
+                            loading = false,
+                            message = result.message,
+                        )
+                    }
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     loading = false,
                     message = exception.message ?: "Не удалось подключиться к кабинету",
@@ -1319,10 +1327,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, message = null)
         viewModelScope.launch {
             val inspection = withContext(Dispatchers.IO) { profileStore.inspection() }
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            if (!isCurrent(epoch)) return@launch
             applyInspection(inspection)
             uiState = uiState.copy(profileBusy = false)
             if (inspection.readable && !inspection.damaged) {
@@ -2368,10 +2373,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, profileMessage = null)
         viewModelScope.launch {
             val state = withContext(Dispatchers.IO) { profileStore.load() }
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            if (!isCurrent(epoch)) return@launch
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2388,10 +2390,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 uiState = uiState.copy(profileBusy = false)
                 return@launch
             }
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            if (!isCurrent(epoch)) return@launch
             startProfileSession(target, silent = silent)
         }
         return true
@@ -2417,10 +2416,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, profileMessage = null)
         viewModelScope.launch {
             val state = withContext(Dispatchers.IO) { profileStore.load() }
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            if (!isCurrent(epoch)) return@launch
             if (state == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2454,10 +2450,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 login = cleanLogin,
                 password = password,
             )
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            if (!isCurrent(epoch)) return@launch
             startAddSession(temporary)
         }
     }
@@ -2675,14 +2668,20 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is SessionStart.NeedsPasswordChange ->
                     openForcedPasswordChange(temporary, start, backup, expectedEpoch = expectedEpoch)
-                is SessionStart.Failed -> uiState = uiState.copy(
-                    profileBusy = false,
-                    profileMessage = start.message,
-                )
-                is SessionStart.Crashed -> uiState = uiState.copy(
-                    profileBusy = false,
-                    profileMessage = start.message,
-                )
+                is SessionStart.Failed -> {
+                    if (!isCurrent(expectedEpoch)) return@launch
+                    uiState = uiState.copy(
+                        profileBusy = false,
+                        profileMessage = start.message,
+                    )
+                }
+                is SessionStart.Crashed -> {
+                    if (!isCurrent(expectedEpoch)) return@launch
+                    uiState = uiState.copy(
+                        profileBusy = false,
+                        profileMessage = start.message,
+                    )
+                }
             }
         }
     }

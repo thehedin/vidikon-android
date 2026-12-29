@@ -1713,7 +1713,7 @@ internal fun parsePaymentForm(html: String): PaymentFormInfo? {
         csrf = csrfFrom(html),
         sum = doc.selectFirst("#params_2_sum")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() },
         minAmount = Regex("""minAmount\s*=\s*(\d+(?:[.,]\d+)?)""")
-            .find(html)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull(),
+            .find(html)?.groupValues?.get(1)?.replace(',', '.')?.toBigDecimalOrNull(),
     )
 }
 
@@ -1732,7 +1732,7 @@ internal fun parsePromisedInfo(html: String): PromisedPaymentInfo? {
         maxAmount = fieldValue(doc, "Максимальная сумма платежа"),
         recommendedAmount = fieldValue(doc, "Рекомендуемый"),
         fee = Regex("""fee\s*=\s*(\d+(?:[.,]\d+)?)""")
-            .find(html)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull(),
+            .find(html)?.groupValues?.get(1)?.replace(',', '.')?.toBigDecimalOrNull(),
     )
 }
 
@@ -2046,9 +2046,13 @@ private fun JsonObject.str(name: String): String? {
     return value.asString.trim().takeIf { it.isNotEmpty() }
 }
 
-private fun parseVgroups(payload: String): List<ServiceAccount> {
-    val root = JsonParser.parseString(payload).asJsonObject
-    val body = root.get("body") as? JsonArray ?: return emptyList()
+internal fun parseVgroups(payload: String): List<ServiceAccount> {
+    // Битый/неполный JSON AJAX-ответа услуг — ошибка кабинета, а не пустой
+    // список «услуг нет». В сообщение не попадает тело ответа с данными.
+    val brokenVgroups = IllegalStateException("Не удалось загрузить список услуг кабинета")
+    val root = runCatching { JsonParser.parseString(payload).asJsonObject }
+        .getOrElse { throw brokenVgroups }
+    val body = root.get("body") as? JsonArray ?: throw brokenVgroups
     return body.mapNotNull { element ->
         if (!element.isJsonObject) return@mapNotNull null
         val row = element.asJsonObject

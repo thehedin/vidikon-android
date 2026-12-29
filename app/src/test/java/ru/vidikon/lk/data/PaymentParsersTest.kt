@@ -14,7 +14,7 @@ class PaymentParsersTest {
         assertNotNull(form)
         assertEquals("000000", form!!.agreement)
         assertEquals("90001", form.agrmid)
-        assertEquals(10.0, form.minAmount)
+        assertEquals(java.math.BigDecimal("10"), form.minAmount)
         assertNotNull(form.csrf)
     }
 
@@ -27,8 +27,24 @@ class PaymentParsersTest {
         assertEquals("25 ноября 2026", info.validUntil)
         assertEquals("1,00", info.minAmount)
         assertEquals("150,00", info.maxAmount)
-        assertEquals(0.0, info.fee)
+        assertEquals(java.math.BigDecimal("0"), info.fee)
         assertNotNull(info.csrf)
+    }
+
+    @Test
+    fun keepsExactKopecksInMinAmountAndFee() {
+        val payHtml = """
+            <html><body><input id="params_2_agrmid" value="90001">
+            <script>var cfg = { minAmount = 10.005 };</script></body></html>
+        """.trimIndent()
+        assertEquals(java.math.BigDecimal("10.005"), parsePaymentForm(payHtml)?.minAmount)
+
+        val promisedHtml = """
+            <html><body><form action="/payment/promised">
+            <input id="params_1_agrmid" value="90001"></form>
+            <script>var cfg = { fee = 1,005 };</script></body></html>
+        """.trimIndent()
+        assertEquals(java.math.BigDecimal("1.005"), parsePromisedInfo(promisedHtml)?.fee)
     }
 
     @Test

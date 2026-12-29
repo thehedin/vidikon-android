@@ -8,6 +8,7 @@ import ru.vidikon.lk.data.Payment
 import ru.vidikon.lk.data.ProfileCodec
 import ru.vidikon.lk.data.ProfileState
 import ru.vidikon.lk.data.SecuritySettings
+import ru.vidikon.lk.data.parseVgroups
 
 class Wave4AuditTest {
     @Test
@@ -64,6 +65,21 @@ class Wave4AuditTest {
         assertTrue(shouldPublishPaymentGateway(epochCurrent = true, wipeActive = false))
         assertFalse(shouldRememberPendingPayment(wipeActive = true))
         assertTrue(shouldRememberPendingPayment(wipeActive = false))
+    }
+
+    @Test
+    fun brokenVgroupsPayloadFailsWithShortCabinetMessage() {
+        for (payload in listOf("", "not json", """{"error":"SECRET_HTML_BODY"}""")) {
+            val error = try {
+                parseVgroups(payload)
+                null
+            } catch (exception: IllegalStateException) {
+                exception
+            }
+            assertEquals("Не удалось загрузить список услуг кабинета", error?.message)
+            assertFalse(error!!.message!!.contains("SECRET_HTML_BODY"))
+        }
+        assertTrue(parseVgroups("""{"body":[]}""").isEmpty())
     }
 
     @Test

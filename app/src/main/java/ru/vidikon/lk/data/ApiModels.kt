@@ -1,5 +1,7 @@
 package ru.vidikon.lk.data
 
+import java.math.BigDecimal
+
 data class PasswordChangeForm(
     val action: String,
     val csrf: String,
@@ -59,7 +61,8 @@ data class PaymentFormInfo(
     val agrmid: String? = null,
     val csrf: String? = null,
     val sum: String? = null,
-    val minAmount: Double? = null,
+    /** Точная десятичная сумма из кабинета: Double терял копейки. */
+    val minAmount: BigDecimal? = null,
 )
 
 /** Данные нативной формы обещанного платежа. */
@@ -71,7 +74,8 @@ data class PromisedPaymentInfo(
     val minAmount: String? = null,
     val maxAmount: String? = null,
     val recommendedAmount: String? = null,
-    val fee: Double? = null,
+    /** Точная десятичная плата из кабинета: Double терял копейки. */
+    val fee: BigDecimal? = null,
 )
 
 data class ServiceAccount(

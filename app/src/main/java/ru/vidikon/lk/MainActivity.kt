@@ -3960,14 +3960,15 @@ fun PaymentFormContent(
         mutableStateOf(suggestedSum ?: form.sum.orEmpty())
     }
     var email by remember(form.agrmid) { mutableStateOf("") }
-    val minAmount = form.minAmount ?: 10.0
+    val minAmount = form.minAmount ?: java.math.BigDecimal("10")
     val parsedSum = parseUserMoney(sum)
     // Email для чека обязателен: без него кабинет не сможет отправить чек,
     // поэтому пустое поле блокирует оплату. Введённый адрес проверяем сразу.
     val emailTrimmed = email.trim()
     val emailValid = Patterns.EMAIL_ADDRESS.matcher(emailTrimmed).matches()
     val canPay = !form.agrmid.isNullOrBlank() &&
-        parsedSum != null && parsedSum > 0.0 && parsedSum >= minAmount &&
+        parsedSum != null && parsedSum > 0.0 &&
+        java.math.BigDecimal.valueOf(parsedSum) >= minAmount &&
         emailValid
 
     Column(
@@ -3978,7 +3979,7 @@ fun PaymentFormContent(
     ) {
         ReadOnlyField("Номер договора", form.agreement.orEmpty())
         Text(
-            text = "Минимальная сумма: ${amountInput(minAmount)} руб.",
+            text = "Минимальная сумма: ${amountInput(minAmount.toDouble())} руб.",
             style = MaterialTheme.typography.bodySmall,
         )
         OutlinedTextField(
@@ -4079,10 +4080,10 @@ fun PromisedPaymentContent(
         ReadOnlyField("Срок действия платежа", info.validUntil.orEmpty())
         ReadOnlyField("Минимальная сумма платежа", info.minAmount.orEmpty())
         ReadOnlyField("Максимальная сумма платежа", info.maxAmount.orEmpty())
-        info.fee?.takeIf { it > 0 }?.let { fee ->
+        info.fee?.takeIf { it.signum() > 0 }?.let { fee ->
             Text(
                 text = "За подключение обещанного платежа будет списана плата: " +
-                    String.format(Locale.ROOT, "%.2f", fee) + " руб.",
+                    fee.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " руб.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

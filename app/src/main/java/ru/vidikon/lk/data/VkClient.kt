@@ -126,21 +126,23 @@ class VkClient {
         val start = html.lastIndexOf('{', marker)
         if (start < 0) return emptyList()
 
-        // Битый/обрезанный JSON не должен ронять экран новостей и worker.
+        // При живых маркерах кэша битый JSON — сбой выдачи, а не «новостей нет»:
+        // пустая лента скрывала бы ошибку и не показывала сообщение/повтор.
+        val brokenWall = { IOException("ВКонтакте не отдал ленту сообщества.") }
         val root = runCatching {
             val reader = JsonReader(StringReader(html.substring(start))).apply { isLenient = true }
             JsonParser.parseReader(reader).asJsonObject
-        }.getOrNull() ?: return emptyList()
-        val cache = root.get("apiPrefetchCache") as? JsonArray ?: return emptyList()
+        }.getOrNull() ?: throw brokenWall()
+        val cache = root.get("apiPrefetchCache") as? JsonArray ?: throw brokenWall()
         val wall = cache.firstNotNullOfOrNull { element ->
             val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@firstNotNullOfOrNull null
             val method = obj.get("method")
                 ?.takeIf { it.isJsonPrimitive }
                 ?.asString
             if (method == "wall.get") obj.get("response") as? JsonObject else null
-        } ?: return emptyList()
+        } ?: throw brokenWall()
 
-        val items = wall.get("items") as? JsonArray ?: return emptyList()
+        val items = wall.get("items") as? JsonArray ?: throw brokenWall()
         val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply {
             timeZone = TimeZone.getTimeZone("Europe/Moscow")
         }

@@ -269,6 +269,24 @@ class VkClientTest {
     }
 
     @Test
+    fun brokenWallCacheThrowsFeedError() {
+        for (html in listOf(
+            """{"apiPrefetchCache":[{"method":"wall.get","response":{"items":[""",
+            """{"apiPrefetchCache":{"broken":true},"wall.get":1}""",
+            """{"apiPrefetchCache":[{"method":"wall.get"}]}""",
+        )) {
+            var thrown = false
+            try {
+                VkClient().parseWallPosts(html, 5)
+            } catch (error: java.io.IOException) {
+                thrown = true
+                check(error.message == "ВКонтакте не отдал ленту сообщества.")
+            }
+            check(thrown) { "Битый кэш стены должен давать ошибку ленты: $html" }
+        }
+    }
+
+    @Test
     fun skipsOnlyBrokenPost() {
         // Один пост с неверным типом id не должен скрывать остальные.
         val html = """
