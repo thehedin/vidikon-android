@@ -2723,6 +2723,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      */
     private suspend fun restorePreviousSession() {
         val backup = sessionBackup ?: return
+        val epoch = sessionEpoch
         // Хранилище читаем и состояние применяем ДО перезапуска scope: сама
         // корутина принадлежит sessionScope и будет отменена перезапуском.
         val saved = try {
@@ -2731,9 +2732,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             throw exception
         } catch (exception: Exception) {
             // Сбой чтения не отказ пользователя: deep-link оставляем ждать.
-            uiState = uiState.copy(loading = false)
+            if (isCurrent(epoch)) uiState = uiState.copy(loading = false)
             return
         }
+        // Полный выход мог сменить эпоху и очистить хранилище, пока читалась
+        // копия: не восстанавливаем старую сессию, не пишем старый backup.state
+        // и не снимаем wipe/loading.
+        if (!isCurrent(epoch)) return
         sessionBackup = null
         repository.logout()
         repository = backup.repository
@@ -3231,10 +3236,15 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
     /** Экран входа после неудачного автовхода: профили и их снимки сохраняются. */
     private suspend fun loseSession(message: String? = null) {
+        val epoch = sessionEpoch
         // Сначала читаем хранилище и сбрасываем состояние: перезапуск scope
         // ниже отменяет ТЕКУЩУЮ корутину (она принадлежит sessionScope), и всё,
         // что идёт после него, выполнено не будет.
         val saved = withContext(Dispatchers.IO) { profileStore.inspection() }
+        // Полный выход мог сменить эпоху и очистить список профилей, пока шло
+        // чтение: не возвращаем старые savedProfiles/activeProfileId и не
+        // открываем экран входа поверх очистки.
+        if (!isCurrent(epoch)) return
         // При тапе по уведомлению потеря сессии не должна показывать ошибку:
         // deep-link ещё жив, тихий автологин повторит вход из сохранённого профиля.
         val silent = uiState.notificationOpenPending

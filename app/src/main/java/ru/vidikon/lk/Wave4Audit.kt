@@ -109,6 +109,13 @@ internal fun shouldClearPendingAfterCredit(
 /** Неполная абонплата не доказывает нехватку денег. */
 internal fun shouldNotifyInsufficientFunds(unparsedRent: Boolean): Boolean = !unparsedRent
 
+/**
+ * После 20-го числа проверяем только остаток перед следующим списанием:
+ * строки истории за 1-е число к следующему месяцу отношения не имеют.
+ */
+internal fun balanceCoversRents(balanceValue: Double, totalRent: Double): Boolean =
+    balanceValue + 0.005 >= totalRent
+
 internal fun holdPendingPaymentActive(
     startedAt: Long,
     now: Long,

@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Patterns
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebChromeClient
@@ -480,29 +481,31 @@ fun VidikonApp(
     val scope = rememberCoroutineScope()
 
     val protectionEnabled = securitySettings.enabled || securitySettings.corrupted
-    // Система снимает снимок для Recents до ON_STOP: защищаем окно уже на
-    // ON_PAUSE, иначе карточка в недавних может показать кабинет под PIN.
+    // Система снимает снимок для Recents сразу после onPause(), до рекомпозиции:
+    // флаг ставим напрямую в обработчике onPause, а не через mutableStateOf.
     var secureWindow by remember { mutableStateOf(false) }
     val hostView = LocalView.current
     DisposableEffect(hostView, secureWindow) {
-        val window = if (hostView.isInEditMode) null else hostView.context.findActivity()?.window
-        if (secureWindow) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (!hostView.isInEditMode) hostView.setSecureWindow(secureWindow)
         onDispose { }
     }
 
     // Возвращение на передний план: заявка на оплату могла дождаться
     // зачисления, пока процесс был закрыт, — проверяем сразу.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, protectionEnabled) {
+    DisposableEffect(lifecycleOwner, protectionEnabled, hostView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     vm.onAppResumed()
                     secureWindow = protectionEnabled && !AppLockSession.unlocked
+                    if (!hostView.isInEditMode) hostView.setSecureWindow(secureWindow)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    if (protectionEnabled) secureWindow = true
+                    if (protectionEnabled) {
+                        if (!hostView.isInEditMode) hostView.setSecureWindow(true)
+                        secureWindow = true
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     // Уход в фон запирает сразу (если защита включена): PIN
@@ -510,6 +513,7 @@ fun VidikonApp(
                     if (protectionEnabled) {
                         AppLockSession.unlocked = false
                         appLocked = true
+                        if (!hostView.isInEditMode) hostView.setSecureWindow(true)
                         secureWindow = true
                     }
                 }
@@ -2826,6 +2830,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/** Флаг выставляется синхронно в onPause — до снимка окна для Recents. */
+private fun View.setSecureWindow(secure: Boolean) {
+    val window = context.findActivity()?.window ?: return
+    if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
 }
 
 /**

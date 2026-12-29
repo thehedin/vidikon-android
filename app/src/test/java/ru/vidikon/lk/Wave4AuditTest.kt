@@ -137,6 +137,13 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun balanceCheckDependsOnlyOnRemainder() {
+        assertFalse(balanceCoversRents(balanceValue = 100.0, totalRent = 500.0))
+        assertTrue(balanceCoversRents(balanceValue = 500.0, totalRent = 500.0))
+        assertTrue(balanceCoversRents(balanceValue = 499.995, totalRent = 500.0))
+    }
+
+    @Test
     fun expiredHoldDoesNotKeepPaymentOutOfSeen() {
         val startedAt = 1_000L
         assertTrue(holdPendingPaymentActive(startedAt, startedAt + 1_000L))

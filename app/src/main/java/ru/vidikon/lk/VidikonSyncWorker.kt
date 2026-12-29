@@ -257,7 +257,6 @@ class VidikonSyncWorker(
                                     checkBalance(
                                         state = state,
                                         dashboard = dashboard,
-                                        payments = monthPayments,
                                         profileId = profileId,
                                         contract = contract,
                                         address = address,
@@ -417,13 +416,12 @@ class VidikonSyncWorker(
      * Баланс в кабинете общий для договора, поэтому сравниваем его с суммой
      * абонплаты по всем услугам — так же, как это делает экран «Баланс».
      * Предупреждаем только после 20-го числа и не чаще одного раза в месяц.
-     * Если в истории есть списание 1-го числа по каждой услуге — считаем,
-     * что абонплата уже списана.
+     * История списаний 1-го числа не глушит проверку: она нужна перед
+     * следующим списанием, поэтому сравниваем только остаток с абонплатами.
      */
     private fun checkBalance(
         state: NotificationStateStore,
         dashboard: Dashboard,
-        payments: List<Payment>,
         profileId: String,
         contract: String?,
         address: String?,
@@ -469,10 +467,10 @@ class VidikonSyncWorker(
         }
 
         val totalRent = rents.sumOf { it.second }
-        val charged = rentsWereCharged(payments, rents.map { it.second }, calendar)
-        // Баланса хватает на все услуги или абонплата уже списана — до
-        // следующего 20-го числа проверять нечего.
-        if (!unparsedRent && (balanceValue + 0.005 >= totalRent || charged)) {
+        // Списание в истории за 1-е число не означает, что денег хватит на
+        // следующий месяц: до 20-го числа паузу ставим только при достаточном
+        // остатке.
+        if (!unparsedRent && balanceCoversRents(balanceValue, totalRent)) {
             state.balanceNotifiedCycle = monthKey
             return
         }
