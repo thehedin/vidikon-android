@@ -2521,8 +2521,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         withContext(NonCancellable) { start.repository.logout() }
                         return@launch
                     }
-                    commitNewSession(next, start.repository, start.result)
-                    loadAll()
+                    if (commitNewSession(next, start.repository, start.result, expectedEpoch)) {
+                        loadAll()
+                    }
                 }
                 is SessionStart.NeedsPasswordChange ->
                     openForcedPasswordChange(next, start, backup = null, expectedEpoch = expectedEpoch)
@@ -2563,8 +2564,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val start = startSession(target)) {
                 is SessionStart.Ready -> {
-                    commitNewSession(target, start.repository, start.result)
-                    loadAll()
+                    if (commitNewSession(target, start.repository, start.result, expectedEpoch)) {
+                        loadAll()
+                    }
                 }
                 is SessionStart.NeedsPasswordChange ->
                     openForcedPasswordChange(target, start, backup, expectedEpoch = expectedEpoch)
@@ -2773,7 +2775,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         target: Profile,
         next: VidikonRepository,
         result: LoginResult.Success,
-    ) {
+        expectedEpoch: Int,
+    ): Boolean {
         val saved = withContext(Dispatchers.IO) {
             writeIfNotWiping {
                 val current = profileStore.state()
@@ -2791,7 +2794,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 }
                 profileStore.state()
             }
-        } ?: run {
+        }
+        // Полный выход мог сменить эпоху и очистить хранилище, пока шла запись:
+        // не открываем старую сессию и не пишем её в UI после wipe.
+        if (!isCurrent(expectedEpoch)) {
+            withContext(NonCancellable) { next.logout() }
+            return false
+        }
+        val state = saved ?: run {
             // Wipe уже начался: временный клиент не должен остаться залогиненным.
             // logout нельзя бросать отменой sessionScope — иначе cookie next
             // останутся в памяти после выхода.
@@ -2806,9 +2816,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             } else if (shouldClearProfileBusyAfterCommit(uiState.wipePending)) {
                 uiState = uiState.copy(profileBusy = false)
             }
-            return
+            return false
         }
-        if (saved.activeFor(target.login) == null) {
+        if (state.activeFor(target.login) == null) {
             // Не подменяем текущую сессию, если активный профиль не записался.
             withContext(NonCancellable) { next.logout() }
             uiState = uiState.copy(
@@ -2819,10 +2829,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 },
                 profileMessage = "Не удалось сохранить активный профиль",
             )
-            return
+            return false
         }
         adoptRepository(next)
-        applySessionSuccess(target.login, target.password, result, saved)
+        return applySessionSuccess(target.login, target.password, result, state)
     }
 
     /** Заменяет клиент сессии, не оставляя cookie старого профиля в памяти. */
