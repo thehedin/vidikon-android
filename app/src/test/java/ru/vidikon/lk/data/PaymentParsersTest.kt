@@ -65,6 +65,25 @@ class PaymentParsersTest {
     }
 
     @Test
+    fun historyPageWithoutTableFails() {
+        val plain = try {
+            parsePayments("<html><body>Платежей не найдено</body></html>")
+            null
+        } catch (error: IllegalStateException) {
+            error.message
+        }
+        assertEquals("Не удалось загрузить историю платежей", plain)
+
+        val withAlert = try {
+            parsePayments("<html><body><div class=\"alert-error\">Сбой кабинета</div></body></html>")
+            null
+        } catch (error: IllegalStateException) {
+            error.message
+        }
+        assertEquals("Сбой кабинета", withAlert)
+    }
+
+    @Test
     fun usesSiteMessageWhenPromisedAlreadyMade() {
         val message = promisedErrorMessage(TestFixtures.read("section_payment_promised_already_done.html"))
         assertEquals("Обещанный платеж был совершен ранее", message)

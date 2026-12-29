@@ -1043,10 +1043,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } catch (exception: SessionExpiredException) {
+                if (!shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())) return@launch
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                // Необрываемый POST мог завершиться уже после wipe/потери
+                // сессии: не пишем сообщение и не снимаем busy чужой операции.
+                if (!shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())) return@launch
                 uiState = uiState.copy(
                     passwordChangeBusy = false,
                     passwordChangeMessage = exception.message ?: "Не удалось сменить пароль",

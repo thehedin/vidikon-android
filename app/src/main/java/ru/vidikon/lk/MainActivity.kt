@@ -721,16 +721,16 @@ fun VidikonApp(
 
     // Синяя шапка кабинета видна только без замка, итога оплаты и шлюза:
     // на светлых оверлеях светлые иконки статус-бара пропали бы.
+    val lockVisible = appLocked && (securitySettings.enabled || securitySettings.corrupted)
     val cabinetHeaderVisible = securityLoaded &&
         state.pendingToken == null &&
         state.token != null &&
         !state.greetingActive &&
-        !(appLocked && (securitySettings.enabled || securitySettings.corrupted)) &&
+        !lockVisible &&
         state.paymentResult == null &&
         state.paymentGatewayUrl == null
     CabinetStatusBarAppearance(active = cabinetHeaderVisible)
 
-    val lockVisible = appLocked && (securitySettings.enabled || securitySettings.corrupted)
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
@@ -766,7 +766,13 @@ fun VidikonApp(
                         }
                     },
                 )
-                state.token != null -> if (state.greetingActive && state.pendingToken == null) {
+                // Приветствие не стартует под PIN: иначе анимация досрочно
+                // вызовет dismissGreeting, и после разблокировки имя не покажется.
+                state.token != null -> if (greetingVisible(
+                        greetingActive = state.greetingActive,
+                        lockVisible = lockVisible,
+                    )
+                ) {
                     // Под приветствием остаётся фон предыдущего экрана: логин
                     // при ручном входе, брендовый сплэш при автовходе —
                     // круг-приветствие раскрывается прямо поверх него,
@@ -5201,3 +5207,7 @@ private fun PaymentResultScreen(
         }
     }
 }
+
+/** Приветствие с ФИО показывается только в разблокированной сессии. */
+internal fun greetingVisible(greetingActive: Boolean, lockVisible: Boolean): Boolean =
+    greetingActive && !lockVisible

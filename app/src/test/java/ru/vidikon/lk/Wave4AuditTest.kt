@@ -68,6 +68,14 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun greetingIsHiddenUnderPinAndShownAfterUnlock() {
+        assertTrue(greetingVisible(greetingActive = true, lockVisible = false))
+        assertFalse(greetingVisible(greetingActive = true, lockVisible = true))
+        assertFalse(greetingVisible(greetingActive = false, lockVisible = false))
+        assertFalse(greetingVisible(greetingActive = false, lockVisible = true))
+    }
+
+    @Test
     fun brokenVgroupsPayloadFailsWithShortCabinetMessage() {
         for (payload in listOf("", "not json", """{"error":"SECRET_HTML_BODY"}""")) {
             val error = try {

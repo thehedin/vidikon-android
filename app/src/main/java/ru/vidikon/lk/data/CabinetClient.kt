@@ -1375,7 +1375,9 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
             // иначе неполный dashboard закэшируется до конца сессии и баланс
             // будет считаться «без услуг». Пусть экран покажет ошибку.
         } else {
-            emptyList()
+            // Нет ссылки на услуги (url/crf/agrmid) — неполный dashboard,
+            // а не «услуг нет»: баланс с пустым списком ломал тариф/блокировку.
+            throw IllegalStateException(errorText(indexHtml) ?: "Не удалось загрузить список услуг кабинета")
         }
         return Dashboard(
             balance = parseBalance(indexHtml),
@@ -2091,7 +2093,10 @@ private val PAYMENT_COLUMNS = mapOf(
 )
 
 internal fun parsePayments(html: String): List<Payment> {
-    val table = Jsoup.parse(html).selectFirst("table.panel-grid.panel-grid-statistics") ?: return emptyList()
+    // Страница 200 без таблицы истории — сбой выдачи кабинета, а не
+    // «платежей за период нет»: пустой список скрывал бы причину ошибки.
+    val table = Jsoup.parse(html).selectFirst("table.panel-grid.panel-grid-statistics")
+        ?: throw IllegalStateException(errorText(html) ?: "Не удалось загрузить историю платежей")
     val headers = table.select("thead th").map { it.text().trim() }
     val result = mutableListOf<Payment>()
     for (tr in table.select("tbody tr")) {
