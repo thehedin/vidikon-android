@@ -2446,10 +2446,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState = uiState.copy(profileBusy = true, message = null, profileMessage = null)
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { profileStore.load() }
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            // Полный выход мог сменить эпоху и стартовать другой сценарий:
+            // устаревшее удаление не должно сбрасывать profileBusy.
+            if (!isCurrent(epoch)) return@launch
             if (loaded == null) {
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2486,10 +2485,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
 
             // Удаляем активный профиль: старая сессия должна быть остановлена,
             // чтобы её запросы не применились к новому абоненту.
-            if (!isCurrent(epoch)) {
-                uiState = uiState.copy(profileBusy = false)
-                return@launch
-            }
+            if (!isCurrent(epoch)) return@launch
             restartSessionScope()
             val expectedEpoch = sessionEpoch
             val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }

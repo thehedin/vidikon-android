@@ -226,15 +226,8 @@ class VidikonSyncWorker(
                         null
                     }
                     // Даты считаем после сети: запрос мог пересечь полночь
-                    // или границу месяца. Один календарь на выборку платежей
-                    // и monthKey, иначе они могли разъехаться.
+                    // или границу месяца.
                     val monthCalendar = cabinetCalendar()
-                    val monthRange = cabinetMonthRange(monthCalendar)
-                    val monthPayments = if (runBalance) {
-                        attemptOrNull { repository.payments(monthRange.first, monthRange.second) }?.items
-                    } else {
-                        null
-                    }
 
                     // Пока шли сетевые запросы, профиль могли удалить или
                     // начать полный выход. Уведомление об удалённом абоненте
@@ -246,8 +239,8 @@ class VidikonSyncWorker(
                     if (runBalance) {
                         // Список услуг приходит отдельным запросом: если он не
                         // загрузился, проверку нельзя считать успешной.
+                        // История платежей для этой проверки не нужна.
                         if (dashboard != null &&
-                            monthPayments != null &&
                             dashboard.accounts.isNotEmpty() &&
                             parseMoney(dashboard.balance.balance) != null
                         ) {
