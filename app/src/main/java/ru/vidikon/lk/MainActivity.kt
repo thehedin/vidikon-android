@@ -1055,7 +1055,7 @@ fun LoginScreen(
                     Brush.verticalGradient(
                         listOf(
                             colorResource(R.color.vidikon_blue_dark),
-                            colorResource(R.color.vidikon_blue),
+                            colorResource(R.color.vidikon_blue_dark),
                             colorResource(R.color.vidikon_blue_light),
                         ),
                     ),
