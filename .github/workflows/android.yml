@@ -105,10 +105,10 @@ jobs:
             "- Коммит: \`$SHA\`" \
             "- Минимум: Android 7.0 (API 24)" \
             "- SHA-256: \`$CHECKSUM\`")
-          # Фиксированный релиз версии: не удаляем старые релизы и не перетираем чужие.
+          # Неизменяемый релиз версии: существующий не перезаписываем
+          # (ни APK, ни контрольную сумму, ни заметки); публикуем только новый тег.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Видикон для Android — версия $VERSION (сборка $BUILD)" --notes "$NOTES"
+            echo "Release $TAG already exists — leaving it unchanged."
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \

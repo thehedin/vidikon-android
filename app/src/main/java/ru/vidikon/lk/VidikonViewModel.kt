@@ -797,17 +797,31 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
 
-                    is LoginResult.PasswordChangeRequired -> uiState = uiState.copy(
-                        loading = false,
-                        pendingToken = result.pendingToken,
-                        passwordChangeForm = result.form,
-                    )
+                    is LoginResult.PasswordChangeRequired -> {
+                        val epochStillCurrent = withContext(NonCancellable) {
+                            shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())
+                        }
+                        if (!epochStillCurrent) return@launch
+                        uiState = uiState.copy(
+                            loading = false,
+                            pendingToken = result.pendingToken,
+                            passwordChangeForm = result.form,
+                        )
+                    }
                 }
             } catch (exception: SessionExpiredException) {
+                val epochStillCurrent = withContext(NonCancellable) {
+                    shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())
+                }
+                if (!epochStillCurrent) return@launch
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                val epochStillCurrent = withContext(NonCancellable) {
+                    shouldApplyNonCancellableResult(isCurrent(epoch), isWipeActive())
+                }
+                if (!epochStillCurrent) return@launch
                 uiState = uiState.copy(
                     loading = false,
                     message = exception.message ?: "Не удалось сменить пароль",
@@ -1608,6 +1622,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     fun submitVoluntaryBlock(startDate: String, endDate: String, duration: Int) {
         if (uiState.voluntaryBusy) return
         val form = uiState.voluntaryForm ?: return
+        val epoch = sessionEpoch
         // Busy до launch: второй тап до перерисовки иначе отправит форму ещё раз.
         uiState = uiState.copy(
             voluntaryBusy = true,
@@ -1621,23 +1636,32 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 voluntaryCompleted = false,
             )
             try {
-                when (val result = repository.submitVoluntaryBlock(form, startDate, endDate, duration)) {
-                    is VoluntaryBlockResult.NeedConfirm ->
+                val client = repository
+                when (val result = client.submitVoluntaryBlock(form, startDate, endDate, duration)) {
+                    is VoluntaryBlockResult.NeedConfirm -> {
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(voluntaryPreview = result.preview, voluntaryBusy = false)
-                    is VoluntaryBlockResult.Success ->
+                    }
+                    is VoluntaryBlockResult.Success -> {
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(
                             voluntaryBusy = false,
                             voluntaryCompleted = true,
                             voluntaryMessage = result.message,
                         )
-                    is VoluntaryBlockResult.Failure ->
+                    }
+                    is VoluntaryBlockResult.Failure -> {
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(voluntaryBusy = false, voluntaryMessage = result.message)
+                    }
                 }
             } catch (exception: SessionExpiredException) {
+                if (!isCurrent(epoch)) return@launch
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     voluntaryBusy = false,
                     voluntaryMessage = exception.message ?: "Не удалось назначить блокировку",
@@ -1651,15 +1675,21 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // израсходовать ещё одну доступную блокировку.
         if (uiState.voluntaryBusy) return
         val preview = uiState.voluntaryPreview ?: return
+        val epoch = sessionEpoch
         uiState = uiState.copy(voluntaryBusy = true, voluntaryMessage = null)
         sessionScope.launch {
             uiState = uiState.copy(voluntaryBusy = true, voluntaryMessage = null)
             try {
-                when (val result = repository.confirmVoluntaryBlock(preview)) {
-                    is VoluntaryBlockResult.NeedConfirm ->
+                val client = repository
+                when (val result = client.confirmVoluntaryBlock(preview)) {
+                    is VoluntaryBlockResult.NeedConfirm -> {
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(voluntaryPreview = result.preview, voluntaryBusy = false)
+                    }
                     is VoluntaryBlockResult.Success -> {
+                        if (!isCurrent(epoch)) return@launch
                         val refreshed = attemptOrNull { repository.voluntaryBlockForm() }
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(
                             voluntaryBusy = false,
                             voluntaryPreview = null,
@@ -1668,14 +1698,18 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                             voluntaryMessage = result.message,
                         )
                     }
-                    is VoluntaryBlockResult.Failure ->
+                    is VoluntaryBlockResult.Failure -> {
+                        if (!isCurrent(epoch)) return@launch
                         uiState = uiState.copy(voluntaryBusy = false, voluntaryMessage = result.message)
+                    }
                 }
             } catch (exception: SessionExpiredException) {
+                if (!isCurrent(epoch)) return@launch
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
+                if (!isCurrent(epoch)) return@launch
                 uiState = uiState.copy(
                     voluntaryBusy = false,
                     voluntaryMessage = exception.message ?: "Не удалось подтвердить блокировку",
@@ -2848,13 +2882,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
      * состоянии нельзя — автовход после перезапуска не сработал бы, а снимок
      * данных ушёл бы вне профиля.
      */
-    private fun applySessionSuccess(
+    private suspend fun applySessionSuccess(
         login: String,
         password: String,
         result: LoginResult.Success,
         saved: ProfileState,
     ): Boolean {
-        if (isWipeActive() || saved.activeFor(login) == null) {
+        val active = saved.activeFor(login)
+        if (isWipeActive() || active == null) {
             // Не оставляем экран в busy: иначе он замирает до перезапуска,
             // особенно если вызывающий проигнорировал false.
             uiState = uiState.copy(
@@ -2871,6 +2906,40 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // под ним сплэш, после ручного — экран логина. Сам autoLoggingIn при
         // успехе гасится, поэтому запоминаем его отдельно.
         val greetingFromAuto = uiState.autoLoggingIn
+        val epoch = sessionEpoch
+        val client = repository
+        // При первом холодном входе снимок профиля ещё без ФИО: подгружаем имя
+        // до показа приветствия, иначе приветствие нового пользователя без имени.
+        val fio = if (shouldPrefetchGreetingFio(
+                hadNoSession = hadNoSession,
+                savedFio = active.fio,
+                demo = DemoMode.isEnabled,
+            )
+        ) {
+            try {
+                withContext(Dispatchers.IO) { client.profile() }
+                    .fio?.takeIf { it.isNotBlank() }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val greetingSaved = if (fio != null) {
+            withContext(Dispatchers.IO) {
+                writeIfNotWiping {
+                    profileStore.updateSnapshot(id = active.id, fio = fio)
+                    profileStore.state()
+                }
+            } ?: return false
+        } else {
+            saved
+        }
+        // Эпоха сменилась или начался wipe: новую сессию и снимок не публикуем.
+        // busy новой операции (или wipe) не трогаем — она уже управляет экраном.
+        if (!isCurrent(epoch)) return false
         // Новая сессия подтверждена — сохранённая прежняя больше не нужна.
         sessionBackup?.repository?.logout()
         sessionBackup = null
@@ -2912,8 +2981,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             message = null,
             successMessage = null,
             profileMessage = null,
-            savedProfiles = saved.profiles,
-            activeProfileId = saved.activeId,
+            savedProfiles = greetingSaved.profiles,
+            activeProfileId = greetingSaved.activeId,
         )
         // После выхода работа могла быть отменена — возвращаем расписание.
         // Demo не ставит фоновые проверки: они пошли бы в живой кабинет.

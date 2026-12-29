@@ -2884,7 +2884,7 @@ private fun HomeHeader(
     onTogglePanel: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    val headerBlue = colorResource(R.color.vidikon_blue)
+    val headerBlue = colorResource(R.color.vidikon_blue_dark)
     val onHeader = Color.White
     val headerButtonColors = ButtonDefaults.textButtonColors(
         contentColor = onHeader,

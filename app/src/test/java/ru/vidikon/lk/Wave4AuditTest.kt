@@ -67,6 +67,45 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun greetingFioIsPrefetchedOnlyOnFirstColdNonDemoLogin() {
+        assertTrue(
+            shouldPrefetchGreetingFio(
+                hadNoSession = true,
+                savedFio = null,
+                demo = false,
+            )
+        )
+        assertTrue(
+            shouldPrefetchGreetingFio(
+                hadNoSession = true,
+                savedFio = "   ",
+                demo = false,
+            )
+        )
+        assertFalse(
+            shouldPrefetchGreetingFio(
+                hadNoSession = true,
+                savedFio = "Иванов Иван",
+                demo = false,
+            )
+        )
+        assertFalse(
+            shouldPrefetchGreetingFio(
+                hadNoSession = false,
+                savedFio = null,
+                demo = false,
+            )
+        )
+        assertFalse(
+            shouldPrefetchGreetingFio(
+                hadNoSession = true,
+                savedFio = null,
+                demo = true,
+            )
+        )
+    }
+
+    @Test
     fun profileWriteAfterLoginRequiresSameEpochAndNoWipe() {
         assertTrue(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 4, wipeActive = false))
         assertFalse(shouldWriteProfileAfterLogin(expectedEpoch = 4, currentEpoch = 5, wipeActive = false))

@@ -47,6 +47,16 @@ internal fun shouldPublishPaymentGateway(
 /** Заявку на зачисление не пишем, если полный выход уже начался. */
 internal fun shouldRememberPendingPayment(wipeActive: Boolean): Boolean = !wipeActive
 
+/**
+ * При первом холодном входе снимок профиля ещё без ФИО: подгружаем его до
+ * показа приветствия, чтобы имя появилось сразу, а не со второго входа.
+ */
+internal fun shouldPrefetchGreetingFio(
+    hadNoSession: Boolean,
+    savedFio: String?,
+    demo: Boolean,
+): Boolean = hadNoSession && !demo && savedFio.isNullOrBlank()
+
 /** Запись профиля после входа допустима только в той же эпохе и без wipe. */
 internal fun shouldWriteProfileAfterLogin(
     expectedEpoch: Int,
