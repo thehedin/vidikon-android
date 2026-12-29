@@ -2485,6 +2485,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             val expectedEpoch = sessionEpoch
             val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }
             if (state == null || state.profiles.any { it.id == id }) {
+                // Полный выход мог сменить эпоху, пока шла запись:
+                // не снимаем чужой profileBusy и не пишем своё сообщение.
+                if (!isCurrent(expectedEpoch)) return@launch
                 // Запись не сохранилась — профиль остался, не выходим из него.
                 uiState = uiState.copy(
                     profileBusy = false,
@@ -2498,24 +2501,30 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     AppNotifications.cancelProfile(getApplication(), id)
                 }
             }
+            // Удаление идёт в viewModelScope: смена эпохи его не отменяет.
+            // После полного выхода устаревший вход не должен открыть сессию
+            // заново или снять чужой profileBusy.
+            if (!isCurrent(expectedEpoch)) return@launch
             val next = state.active
             if (next == null) {
                 finishSignOut(successMessage = "Профиль удалён")
                 return@launch
             }
-            // restartSessionScope() выше обновил поколение: проверяем только wipe.
-            if (isWipeActive()) return@launch
             when (val start = startSession(next)) {
                 is SessionStart.Ready -> {
+                    if (!isCurrent(expectedEpoch)) {
+                        withContext(NonCancellable) { start.repository.logout() }
+                        return@launch
+                    }
                     commitNewSession(next, start.repository, start.result)
                     loadAll()
                 }
                 is SessionStart.NeedsPasswordChange ->
                     openForcedPasswordChange(next, start, backup = null, expectedEpoch = expectedEpoch)
-                is SessionStart.Failed -> loseSession(
+                is SessionStart.Failed -> if (isCurrent(expectedEpoch)) loseSession(
                     "Не удалось войти в оставшийся профиль: ${start.message}",
                 )
-                is SessionStart.Crashed -> loseSession(
+                is SessionStart.Crashed -> if (isCurrent(expectedEpoch)) loseSession(
                     "Не удалось войти в оставшийся профиль: ${start.message}",
                 )
             }
