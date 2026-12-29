@@ -59,6 +59,25 @@ internal fun resetLiveStoreAfterDelete(
     return deleteSucceeded
 }
 
+/**
+ * Профили (в отличие от PIN и ключей) при частичном сбое удаления не затираем
+ * из памяти: вызывающий код получит false и сохранит последний известный снимок
+ * для повтора или восстановления.
+ */
+internal fun resetProfileStoreAfterDelete(
+    deleteSucceeded: Boolean,
+    invalidateCache: () -> Unit,
+    bumpGeneration: () -> Unit,
+    resetMemory: () -> Unit,
+): Boolean {
+    if (deleteSucceeded) {
+        invalidateCache()
+        bumpGeneration()
+        resetMemory()
+    }
+    return deleteSucceeded
+}
+
 internal fun deletePreferenceFiles(directory: File, fileName: String): Boolean {
     fun leftovers(): List<File> = directory
         .listFiles { file -> isPreferenceFile(file.name, fileName) }

@@ -54,6 +54,16 @@ internal fun shouldWriteProfileAfterLogin(
     wipeActive: Boolean,
 ): Boolean = expectedEpoch == currentEpoch && !wipeActive
 
+/**
+ * После сохранения профиля и до активации сессии могло стартовать другое
+ * переключение или wipe: устаревший вход не принимаем и не снимаем чужой busy.
+ */
+internal fun shouldAdoptFreshSession(
+    expectedEpoch: Int,
+    currentEpoch: Int,
+    wipeActive: Boolean,
+): Boolean = expectedEpoch == currentEpoch && !wipeActive
+
 /** Пока wipePending, finishSignOut держит loading = true. */
 internal fun shouldResetCommitUiAfterWipe(
     wipePending: Boolean,

@@ -74,6 +74,14 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun sessionAdoptionAfterLoginRequiresSameEpochAndNoWipe() {
+        assertTrue(shouldAdoptFreshSession(expectedEpoch = 4, currentEpoch = 4, wipeActive = false))
+        assertFalse(shouldAdoptFreshSession(expectedEpoch = 4, currentEpoch = 5, wipeActive = false))
+        assertFalse(shouldAdoptFreshSession(expectedEpoch = 4, currentEpoch = 3, wipeActive = false))
+        assertFalse(shouldAdoptFreshSession(expectedEpoch = 4, currentEpoch = 4, wipeActive = true))
+    }
+
+    @Test
     fun commitDuringWipeKeepsSignOutLoadingAndBusy() {
         assertFalse(shouldResetCommitUiAfterWipe(wipePending = true, wipeActive = true))
         assertFalse(shouldResetCommitUiAfterWipe(wipePending = true, wipeActive = false))

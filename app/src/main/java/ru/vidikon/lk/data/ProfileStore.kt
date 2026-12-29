@@ -212,20 +212,17 @@ class ProfileStore(context: Context) {
         } catch (_: Exception) {
             false
         }
-        if (deleted) {
-            resetLiveStoreAfterDelete(
-                deleteSucceeded = true,
-                invalidateCache = { prefsCache.invalidate() },
-                bumpGeneration = {
-                    storeGeneration++
-                    seenGeneration = storeGeneration
-                },
-                resetMemory = { lastKnown = null },
-            )
-        }
         // При частичном сбое не затираем in-memory состояние: caller получит false и сможет
         // показать ошибку, не теряя последний известный снимок для восстановления/повтора.
-        deleted
+        resetProfileStoreAfterDelete(
+            deleteSucceeded = deleted,
+            invalidateCache = { prefsCache.invalidate() },
+            bumpGeneration = {
+                storeGeneration++
+                seenGeneration = storeGeneration
+            },
+            resetMemory = { lastKnown = null },
+        )
     }
 
     /** Сбрасывает кэш и поколение, чтобы следующий доступ открыл файл заново. */

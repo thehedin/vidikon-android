@@ -2482,6 +2482,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             restartSessionScope()
+            val expectedEpoch = sessionEpoch
             val state = withContext(Dispatchers.IO) { writeIfNotWiping { profileStore.remove(id) } }
             if (state == null || state.profiles.any { it.id == id }) {
                 // Запись не сохранилась — профиль остался, не выходим из него.
@@ -2510,7 +2511,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     loadAll()
                 }
                 is SessionStart.NeedsPasswordChange ->
-                    openForcedPasswordChange(next, start, backup = null)
+                    openForcedPasswordChange(next, start, backup = null, expectedEpoch = expectedEpoch)
                 is SessionStart.Failed -> loseSession(
                     "Не удалось войти в оставшийся профиль: ${start.message}",
                 )
@@ -2526,6 +2527,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // при отказе от смены пароля вернёмся в неё.
         val backup = captureSessionBackup()
         restartSessionScope()
+        val expectedEpoch = sessionEpoch
         sessionScope.launch {
             uiState = uiState.copy(
                 profileBusy = true,
@@ -2551,7 +2553,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     loadAll()
                 }
                 is SessionStart.NeedsPasswordChange ->
-                    openForcedPasswordChange(target, start, backup)
+                    openForcedPasswordChange(target, start, backup, expectedEpoch = expectedEpoch)
                 is SessionStart.Failed -> uiState = uiState.copy(
                     profileBusy = false,
                     profileMessage = if (silent) null else start.message,
@@ -2577,12 +2579,22 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val start = startSession(temporary)) {
                 is SessionStart.Ready -> {
+                    if (!isCurrent(expectedEpoch)) {
+                        // Пока входил другой профиль, эта сессия устарела:
+                        // не загружаем её данные и не снимаем чужой busy.
+                        start.repository.logout()
+                        return@launch
+                    }
                     val saved = withContext(Dispatchers.IO) {
                         saveProfileAfterLogin(
                             temporary.login,
                             temporary.password,
                             expectedEpoch = expectedEpoch,
                         )
+                    }
+                    if (!isCurrent(expectedEpoch)) {
+                        start.repository.logout()
+                        return@launch
                     }
                     if (saved.activeFor(temporary.login) == null) {
                         // Профиль не сохранился: временный клиент не подменяет
@@ -2610,7 +2622,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     loadAll()
                 }
                 is SessionStart.NeedsPasswordChange ->
-                    openForcedPasswordChange(temporary, start, backup)
+                    openForcedPasswordChange(temporary, start, backup, expectedEpoch = expectedEpoch)
                 is SessionStart.Failed -> uiState = uiState.copy(
                     profileBusy = false,
                     profileMessage = start.message,
@@ -2635,7 +2647,12 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         target: Profile,
         start: SessionStart.NeedsPasswordChange,
         backup: SessionBackup?,
+        expectedEpoch: Int,
     ) {
+        if (!isCurrent(expectedEpoch)) {
+            start.repository.logout()
+            return
+        }
         // Вход под этими данными уже прошёл: сохраняем профиль сразу, чтобы
         // отказ от смены пароля или сбой смены не теряли абонента. При живой
         // прежней сессии активный профиль не трогаем — он сменится после
@@ -2644,9 +2661,13 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             saveProfileAfterLogin(
                 login = target.login,
                 password = target.password,
-                expectedEpoch = sessionEpoch,
+                expectedEpoch = expectedEpoch,
                 activate = backup == null,
             )
+        }
+        if (!isCurrent(expectedEpoch)) {
+            start.repository.logout()
+            return
         }
         val previous = repository
         val staleBackup = sessionBackup

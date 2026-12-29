@@ -103,6 +103,44 @@ class PreferenceFilesTest {
     }
 
     @Test
+    fun `failed profile store delete keeps live cache generation and memory`() {
+        var cacheInvalidated = false
+        var generation = 3
+        var lastKnown: String? = "last-known-profiles"
+
+        val deleted = resetProfileStoreAfterDelete(
+            deleteSucceeded = false,
+            invalidateCache = { cacheInvalidated = true },
+            bumpGeneration = { generation++ },
+            resetMemory = { lastKnown = null },
+        )
+
+        assertFalse(deleted)
+        assertFalse(cacheInvalidated)
+        assertEquals(3, generation)
+        assertEquals("last-known-profiles", lastKnown)
+    }
+
+    @Test
+    fun `confirmed profile store delete resets cache generation and memory`() {
+        var cacheInvalidated = false
+        var generation = 3
+        var lastKnown: String? = "last-known-profiles"
+
+        val deleted = resetProfileStoreAfterDelete(
+            deleteSucceeded = true,
+            invalidateCache = { cacheInvalidated = true },
+            bumpGeneration = { generation++ },
+            resetMemory = { lastKnown = null },
+        )
+
+        assertTrue(deleted)
+        assertTrue(cacheInvalidated)
+        assertEquals(4, generation)
+        assertEquals(null, lastKnown)
+    }
+
+    @Test
     fun `recognises only files of the given store`() {
         assertTrue(isPreferenceFile("vidikon_profiles.xml", "vidikon_profiles"))
         assertTrue(isPreferenceFile("vidikon_profiles.xml.bak", "vidikon_profiles"))
