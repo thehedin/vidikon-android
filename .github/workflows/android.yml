@@ -102,17 +102,17 @@ jobs:
             "- Коммит: \`$SHA\`" \
             "- Минимум: Android 7.0 (API 24)" \
             "- SHA-256: \`$CHECKSUM\`")
-          # Release уже может существовать (v1.0.0): обновляем APK, чтобы на GitHub
-          # всегда была последняя сборка (заметки и контрольная сумма тоже обновляются).
+          # Release может уже существовать (v1.0.0): пересоздаём его, чтобы дата
+          # релиза на главной странице совпадала с датой появления нового APK.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber \
-              "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
-            gh release edit "$TAG" \
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Видикон для Android — версия $VERSION" \
-              --notes "$NOTES"
+              --notes "$NOTES" \
+              "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
