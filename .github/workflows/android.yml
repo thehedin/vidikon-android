@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-build
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build, test and publish APK
@@ -104,20 +108,14 @@ jobs:
             "- SHA-256: \`$CHECKSUM\`")
           # Release может уже существовать (v1.0.0): пересоздаём его, чтобы дата
           # релиза на главной странице совпадала с датой появления нового APK.
+          # Тег с тем же именем оставляем на месте: удаление удалённого тега и
+          # повторный push могут конфликтовать с параллельными/повторными запусками.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Видикон для Android — версия $VERSION" \
-              --notes "$NOTES" \
-              "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
-          else
-            gh release create "$TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "Видикон для Android — версия $VERSION" \
-              --notes "$NOTES" \
-              "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
-          fi
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Видикон для Android — версия $VERSION" \
+            --notes "$NOTES" \
+            "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
+
