@@ -51,7 +51,7 @@ data class VkPost(
 /**
  * Последние посты сообщества https://vk.ru/vidikontv.
  * vk.com отдаёт их без авторизации в предзагруженном блоке apiPrefetchCache
- * страницы /vidikontv?w=wall — отдельный токен не нужен.
+ * страницы стены /wall-39755887?own=1 — отдельный токен не нужен.
  */
 class VkClient {
 
@@ -80,18 +80,12 @@ class VkClient {
         .build()
 
     suspend fun latestPosts(limit: Int = VK_WALL_POSTS): List<VkPost> = withContext(Dispatchers.IO) {
-        val primary = runCatching { loadWallPosts(PAGE_URL, limit) }
-        val posts = primary.getOrNull().orEmpty()
-        if (posts.isNotEmpty()) return@withContext resolveLinks(posts)
-        val fallback = runCatching { loadWallPosts(WALL_FALLBACK_URL, limit) }.getOrNull().orEmpty()
-        if (fallback.isNotEmpty()) return@withContext resolveLinks(fallback)
-        primary.getOrThrow()
-        resolveLinks(posts)
+        resolveLinks(loadWallPosts(limit))
     }
 
-    private fun loadWallPosts(url: String, limit: Int): List<VkPost> {
+    private fun loadWallPosts(limit: Int): List<VkPost> {
         val request = Request.Builder()
-            .url(url)
+            .url(PAGE_URL)
             .header("User-Agent", USER_AGENT)
             .header("Accept-Language", "ru,en;q=0.8")
             .get()
@@ -471,8 +465,7 @@ class VkClient {
 
     private companion object {
         const val MAX_VK_BYTES = 8L * 1024 * 1024
-        const val PAGE_URL = "https://vk.com/vidikontv?w=wall"
-        const val WALL_FALLBACK_URL = "https://vk.com/wall-39755887?own=1"
+        const val PAGE_URL = "https://vk.com/wall-39755887?own=1"
         const val AWAY_VK_COM = "away.vk.com"
         const val AWAY_VK_RU = "away.vk.ru"
 

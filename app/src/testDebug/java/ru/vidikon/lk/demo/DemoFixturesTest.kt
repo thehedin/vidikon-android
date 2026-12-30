@@ -58,7 +58,7 @@ class DemoFixturesTest {
         assertEquals(2, parsePayments(promised!!.body).size)
 
         val wall = DemoFixtures.payload(
-            Request.Builder().url("https://vk.com/vidikontv?w=wall").build(),
+            Request.Builder().url("https://vk.com/wall-39755887?own=1").build(),
         )
         val posts = VkClient().parseWallPosts(wall!!.body, 10)
         assertEquals(3, posts.size)
