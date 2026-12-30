@@ -95,7 +95,8 @@ class Wave3AuditTest {
     fun vkPageWithoutWallCacheIsDetected() {
         val client = VkClient()
         assertFalse(client.vkWallCachePresent("<html><body>ok</body></html>"))
-        assertTrue(client.vkWallCachePresent("""{"apiPrefetchCache":[{"method":"wall.get"}]}"""))
+        assertFalse(client.vkWallCachePresent("""{"apiPrefetchCache":[{"method":"wall.get"}]}"""))
+        assertTrue(client.vkWallCachePresent("""{"apiPrefetchCache":[{"method":"wall.get","response":{"items":[]}}]}"""))
     }
 
     @Test

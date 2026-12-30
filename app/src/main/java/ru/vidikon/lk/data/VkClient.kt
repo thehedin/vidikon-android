@@ -80,12 +80,22 @@ class VkClient {
         .build()
 
     suspend fun latestPosts(limit: Int = VK_WALL_POSTS): List<VkPost> = withContext(Dispatchers.IO) {
-        resolveLinks(loadWallPosts(limit))
+        val primary = runCatching { loadWallPosts(PAGE_URL, limit) }
+        val posts = primary.getOrNull()
+        if (posts != null) return@withContext resolveLinks(posts)
+        val primaryError = primary.exceptionOrNull()
+        if (primaryError is CancellationException) throw primaryError
+        val fallback = runCatching { loadWallPosts(FALLBACK_PAGE_URL, limit) }
+        val fallbackPosts = fallback.getOrNull()
+        if (fallbackPosts != null) return@withContext resolveLinks(fallbackPosts)
+        val fallbackError = fallback.exceptionOrNull()
+        if (fallbackError is CancellationException) throw fallbackError
+        throw primaryError ?: IllegalStateException("ВКонтакте не отдал ленту сообщества.")
     }
 
-    private fun loadWallPosts(limit: Int): List<VkPost> {
+    private fun loadWallPosts(url: String, limit: Int): List<VkPost> {
         val request = Request.Builder()
-            .url(PAGE_URL)
+            .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept-Language", "ru,en;q=0.8")
             .get()
@@ -97,25 +107,26 @@ class VkClient {
             }
             response.body?.readTextLimited(MAX_VK_BYTES).orEmpty()
         }
-        // 200 со страницей капчи не содержит ленты: пустой список выглядел бы
-        // как «новостей нет», хотя ВК просто не отдал стену.
-        if (vkPageLooksLikeChallenge(html)) {
+        // Разбираем кэш один раз: 200 без стены и капча не должны выглядеть
+        // как «новостей нет», а на одной странице маркеры встречаются неоднократно.
+        val wall = extractWallResponse(html)
+        if (vkPageLooksLikeChallenge(html, wall)) {
             throw IOException("ВКонтакте запросил проверку. Откройте страницу сообщества позже.")
         }
-        val posts = parseWallPosts(html, limit)
-        // Страница 200 без стены — не «новостей нет», а сбой выдачи.
-        if (posts.isEmpty() && !vkWallCachePresent(html)) {
+        if (wall == null) {
             throw IOException("ВКонтакте не отдал ленту сообщества.")
         }
-        return posts
+        return parseWallPosts(wall, limit)
     }
 
-    internal fun vkWallCachePresent(html: String): Boolean =
-        html.contains("\"apiPrefetchCache\"") && html.contains("wall.get")
+    internal fun vkWallCachePresent(html: String): Boolean = extractWallResponse(html) != null
 
     /** Капча или антибот ВК на ответе 200 без apiPrefetchCache. */
-    internal fun vkPageLooksLikeChallenge(html: String): Boolean {
-        if (html.contains("\"apiPrefetchCache\"")) return false
+    internal fun vkPageLooksLikeChallenge(html: String): Boolean =
+        vkPageLooksLikeChallenge(html, extractWallResponse(html))
+
+    private fun vkPageLooksLikeChallenge(html: String, wall: JsonObject?): Boolean {
+        if (wall != null || hasCacheMarker(html)) return false
         val lower = html.lowercase()
         return lower.contains("captcha") ||
             lower.contains("challenge") ||
@@ -123,44 +134,98 @@ class VkClient {
     }
 
     internal fun parseWallPosts(html: String, limit: Int): List<VkPost> {
-        // Ищем ключ, а не точную строку: ВК может вставить пробелы,
-        // и лента молча становилась пустой.
-        val marker = html.indexOf("\"apiPrefetchCache\"")
-        if (marker < 0) return emptyList()
-        val start = html.lastIndexOf('{', marker)
-        if (start < 0) return emptyList()
+        val wall = extractWallResponse(html)
+        if (wall == null) {
+            // Битый/неполный кэш не должен выглядеть как «новостей нет»,
+            // но случайное упоминание apiPrefetchCache в JS-коде — не кэш.
+            if (hasCacheMarker(html)) {
+                throw IOException("ВКонтакте не отдал ленту сообщества.")
+            }
+            return emptyList()
+        }
+        return parseWallPosts(wall, limit)
+    }
 
-        // При живых маркерах кэша битый JSON — сбой выдачи, а не «новостей нет»:
-        // пустая лента скрывала бы ошибку и не показывала сообщение/повтор.
-        val brokenWall = { IOException("ВКонтакте не отдал ленту сообщества.") }
-        val root = runCatching {
-            val reader = JsonReader(StringReader(html.substring(start))).apply { isLenient = true }
-            JsonParser.parseReader(reader).asJsonObject
-        }.getOrNull() ?: throw brokenWall()
-        val cache = root.get("apiPrefetchCache") as? JsonArray ?: throw brokenWall()
-        val wall = cache.firstNotNullOfOrNull { element ->
-            val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@firstNotNullOfOrNull null
-            val method = obj.get("method")
-                ?.takeIf { it.isJsonPrimitive }
-                ?.asString
-            if (method == "wall.get") obj.get("response") as? JsonObject else null
-        } ?: throw brokenWall()
-
-        val items = wall.get("items") as? JsonArray ?: throw brokenWall()
+    private fun parseWallPosts(wall: JsonObject, limit: Int): List<VkPost> {
+        val items = wall.get("items") as? JsonArray
+            ?: throw IOException("ВКонтакте не отдал ленту сообщества.")
         val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply {
             timeZone = TimeZone.getTimeZone("Europe/Moscow")
         }
 
         return items.mapNotNull { element ->
             if (!element.isJsonObject) return@mapNotNull null
-            // Один битый пост (неверный тип id/date/width) не должен ронять
+            // Один пост с битым типом id/date/width не должен ронять
             // весь список: пропускаем только его.
             runCatching { parsePost(element.asJsonObject, dateFormat) }.getOrNull()
         }
-            // Сначала отбрасываем посты без текста, потом ограничиваем выдачу:
-            // иначе один пустой пост в начале съедал место в списке.
+            // Сначала выкидываем битые без текста, потом ограничиваем выдачу:
+            // один битый пост в начале съедал бы пост из списка.
             .take(limit)
     }
+
+    private fun extractWallResponse(html: String): JsonObject? {
+        var from = 0
+        while (from < html.length) {
+            val markerIndex = html.indexOf("apiPrefetchCache", from)
+            if (markerIndex < 0) return null
+            val arrayStart = indexOfArrayStart(html, markerIndex + "apiPrefetchCache".length)
+            if (arrayStart >= 0) {
+                val cache = parseJsonArrayAt(html, arrayStart)
+                val wall = cache?.firstNotNullOfOrNull { element ->
+                    val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@firstNotNullOfOrNull null
+                    val method = obj.get("method")?.takeIf { it.isJsonPrimitive }?.asString
+                    if (method == "wall.get") obj.get("response") as? JsonObject else null
+                }
+                if (wall?.get("items") is JsonArray) return wall
+            }
+            from = markerIndex + "apiPrefetchCache".length
+        }
+        return null
+    }
+
+    /** Ключ или присваивание кэша ("apiPrefetchCache":… / apiPrefetchCache = …), а не упоминание в JS. */
+    private fun hasCacheMarker(html: String): Boolean {
+        var from = 0
+        val marker = "apiPrefetchCache"
+        while (from < html.length) {
+            val markerIndex = html.indexOf(marker, from)
+            if (markerIndex < 0) return false
+            var i = markerIndex + marker.length
+            while (i < html.length && html[i].isWhitespace()) i++
+            if (i < html.length && html[i] == '"') {
+                i++
+                while (i < html.length && html[i].isWhitespace()) i++
+            }
+            if (i < html.length && (html[i] == ':' || html[i] == '=')) return true
+            from = markerIndex + marker.length
+        }
+        return false
+    }
+
+    private fun indexOfArrayStart(html: String, afterMarker: Int): Int {
+        var i = afterMarker
+        while (i < html.length && html[i].isWhitespace()) i++
+        if (i >= html.length) return -1
+        val separator = html[i]
+        // Object form: "apiPrefetchCache":[...] or assignment form: apiPrefetchCache = [...]
+        if (separator == '"') {
+            i++
+            while (i < html.length && html[i].isWhitespace()) i++
+            if (i >= html.length) return -1
+        }
+        val sep = html[i]
+        if (sep != ':' && sep != '=') return -1
+        i++
+        while (i < html.length && html[i].isWhitespace()) i++
+        if (i >= html.length || html[i] != '[') return -1
+        return i
+    }
+
+    private fun parseJsonArrayAt(html: String, start: Int): JsonArray? = runCatching {
+        val reader = JsonReader(StringReader(html.substring(start))).apply { isLenient = true }
+        JsonParser.parseReader(reader).asJsonArray
+    }.getOrNull()
 
     private fun parsePost(post: JsonObject, dateFormat: SimpleDateFormat): VkPost? {
         val raw = post.get("text")
@@ -466,6 +531,7 @@ class VkClient {
     private companion object {
         const val MAX_VK_BYTES = 8L * 1024 * 1024
         const val PAGE_URL = "https://vk.com/wall-39755887?own=1"
+        const val FALLBACK_PAGE_URL = "https://vk.ru/wall-39755887?own=1"
         const val AWAY_VK_COM = "away.vk.com"
         const val AWAY_VK_RU = "away.vk.ru"
 

@@ -263,6 +263,46 @@ class VkClientTest {
     }
 
     @Test
+    fun parsesWallPageFromVkRuAssignmentFormat() {
+        val html = """
+            <script>
+            window.cur.apiPrefetchCache = [
+              {"method":"groups.getWallTabs","response":{"tabs":[]}},
+              {"method":"wall.get","response":{"items":[
+                {"id":18888,"date":1798445460,"text":"Новые адреса","attachments":[]}
+              ]}}
+            ];
+            </script>
+        """.trimIndent()
+        val posts = VkClient().parseWallPosts(html, 5)
+        check(posts.size == 1 && posts.first().id == 18888) {
+            "Ожидался один пост из vk.ru формата: ${'$'}{posts.map { it.id }}"
+        }
+        check(VkClient().vkWallCachePresent(html)) { "vk.ru кэш должен считаться валидным" }
+    }
+
+    @Test
+    fun ignoresJsIndexOfNoiseBeforeRealCache() {
+        val html = """
+            <script>if(n.textContent.indexOf("apiPrefetchCache"))return!0;</script>
+            <script>window.cur.apiPrefetchCache = [{"method":"wall.get","response":{"items":[
+              {"id":1,"date":1798445460,"text":"Пост","attachments":[]}
+            ]}}];</script>
+        """.trimIndent()
+        val posts = VkClient().parseWallPosts(html, 5)
+        check(posts.size == 1 && posts.first().id == 1) { "Не должен цепляться за строковый шум до реального кэша" }
+    }
+
+    @Test
+    fun jsIndexOfNoiseWithoutCacheIsNotAWallCache() {
+        val noise = """<script>if(n.textContent.indexOf("apiPrefetchCache"))return!0;</script>"""
+        check(VkClient().parseWallPosts(noise, 5).isEmpty()) { "Шум в JS не должен считаться кэшем" }
+        check(VkClient().vkPageLooksLikeChallenge("$noise captcha required")) {
+            "Капча с JS-шумом должна распознаваться как проверка"
+        }
+    }
+
+    @Test
     fun parsesWallPageWithOtherCacheEntriesBeforeWallGet() {
         val html = """
             {"apiPrefetchCache":[
@@ -291,6 +331,7 @@ class VkClientTest {
             """{"apiPrefetchCache":[{"method":"wall.get","response":{"items":[""",
             """{"apiPrefetchCache":{"broken":true},"wall.get":1}""",
             """{"apiPrefetchCache":[{"method":"wall.get"}]}""",
+            """window.cur.apiPrefetchCache=[{"method":"wall.get","response":{"items":[""",
         )) {
             var thrown = false
             try {
