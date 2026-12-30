@@ -80,8 +80,18 @@ class VkClient {
         .build()
 
     suspend fun latestPosts(limit: Int = VK_WALL_POSTS): List<VkPost> = withContext(Dispatchers.IO) {
+        val primary = runCatching { loadWallPosts(PAGE_URL, limit) }
+        val posts = primary.getOrNull().orEmpty()
+        if (posts.isNotEmpty()) return@withContext resolveLinks(posts)
+        val fallback = runCatching { loadWallPosts(WALL_FALLBACK_URL, limit) }.getOrNull().orEmpty()
+        if (fallback.isNotEmpty()) return@withContext resolveLinks(fallback)
+        primary.getOrThrow()
+        resolveLinks(posts)
+    }
+
+    private fun loadWallPosts(url: String, limit: Int): List<VkPost> {
         val request = Request.Builder()
-            .url(PAGE_URL)
+            .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept-Language", "ru,en;q=0.8")
             .get()
@@ -103,7 +113,7 @@ class VkClient {
         if (posts.isEmpty() && !vkWallCachePresent(html)) {
             throw IOException("ВКонтакте не отдал ленту сообщества.")
         }
-        resolveLinks(posts)
+        return posts
     }
 
     internal fun vkWallCachePresent(html: String): Boolean =
@@ -462,6 +472,7 @@ class VkClient {
     private companion object {
         const val MAX_VK_BYTES = 8L * 1024 * 1024
         const val PAGE_URL = "https://vk.com/vidikontv?w=wall"
+        const val WALL_FALLBACK_URL = "https://vk.com/wall-39755887?own=1"
         const val AWAY_VK_COM = "away.vk.com"
         const val AWAY_VK_RU = "away.vk.ru"
 

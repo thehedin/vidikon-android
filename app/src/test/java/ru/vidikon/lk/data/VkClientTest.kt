@@ -263,6 +263,23 @@ class VkClientTest {
     }
 
     @Test
+    fun parsesWallPageWithOtherCacheEntriesBeforeWallGet() {
+        val html = """
+            {"apiPrefetchCache":[
+              {"method":"groups.getWallTabs","response":{"tabs":[]}},
+              {"method":"wall.get","response":{"items":[
+                {"id":18888,"date":1798445460,"text":"Новые адреса","attachments":[]}
+              ]}}
+            ]}
+        """.trimIndent()
+        val posts = VkClient().parseWallPosts(html, 5)
+        check(posts.size == 1 && posts.first().id == 18888) {
+            "Ожидался один пост из wall.get: ${posts.map { it.id }}"
+        }
+        check(posts.first().text == "Новые адреса") { "Текст поста потерялся" }
+    }
+
+    @Test
     fun survivesMalformedJson() {
         val posts = VkClient().parseWallPosts("{not valid json", 5)
         check(posts.isEmpty()) { "Битый JSON не должен ронять разбор: ${posts.size}" }

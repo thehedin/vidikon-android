@@ -1344,7 +1344,7 @@ internal fun parseTariffChangeInfo(html: String): TariffChangeInfo? {
         // Проверяем, что это действительно личный кабинет, а не пустая/чужая
         // страница с кодом 200. Иначе ошибка кабинета выглядела бы как успешный
         // вход с нулевым балансом и кэшировалась до конца сессии.
-        if (dashboard.balance.balance == null && dashboard.accounts.isEmpty()) {
+        if (dashboard.balance.balance == null) {
             throw IllegalStateException("Кабинет вернул неожиданную страницу")
         }
         return dashboard
