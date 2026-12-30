@@ -278,7 +278,6 @@ private fun batteryExemptionIntent(
         return if (once) null else appDetailsIntent(context)
     }
     if (once && store.batteryRequestShown) return null
-    if (once) store.batteryRequestShown = true
     return Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
         .setData("package:${context.packageName}".toUri())
 }
@@ -291,12 +290,24 @@ private fun startBatteryExemption(context: Context, intent: Intent) {
     }
 }
 
-private fun requestBatteryExemptionOnce(context: Context, store: NotificationStateStore) {
-    batteryExemptionIntent(context, once = true, store)?.let { startBatteryExemption(context, it) }
+private fun requestBatteryExemptionOnce(
+    context: Context,
+    store: NotificationStateStore,
+    onShown: () -> Unit = { store.batteryRequestShown = true },
+): Boolean {
+    val intent = batteryExemptionIntent(context, once = true, store) ?: return false
+    startBatteryExemption(context, intent)
+    onShown()
+    return true
 }
 
 // Порядок совпадает с нижней панелью: он же задаёт направление слайда.
 enum class HomeTab { Balance, Payments, Services, Notifications, Security, Support }
+
+private object StartupPermissionGate {
+    @Volatile
+    var notificationLaunchInFlight: Boolean = false
+}
 
 class MainActivity : FragmentActivity() {
     /** Та же модель, что и в VidikonApp: deep-link должен видеть её состояние. */
@@ -594,26 +605,110 @@ fun VidikonApp(
     val previousToken = remember { mutableStateOf<String?>(null) }
 
     // SharedPreferences на главном потоке дают jank: настройки читаем в фоне.
+    // Первый запуск: сразу спрашиваем разрешение на уведомления (Android 13+),
+    // затем — исключение оптимизации батареи. Флаг однократный, чтобы после отказа
+    // не дергать пользователя снова.
+    var startupPermissionSaveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var startupBatteryPromptPending by remember { mutableStateOf(false) }
+    var startupBatteryPromptLeft by remember { mutableStateOf(false) }
+    val requestBatteryOnce: () -> Unit = requestBatteryOnce@{
+        if (startupBatteryPromptPending || startupBatteryPromptLeft) return@requestBatteryOnce
+        requestBatteryExemptionOnce(
+            context,
+            notificationStore,
+            onShown = {
+                startupBatteryPromptLeft = false
+                startupBatteryPromptPending = true
+            },
+        )
+    }
+    val requestStartupPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        // Фиксируем факт показа: callback выполняется после ответа системы,
+        // поэтому повтор при следующем запуске будет только если процесс умер
+        // во время самого диалога.
+        notificationStore.permissionRequestShown = true
+        StartupPermissionGate.notificationLaunchInFlight = false
+        startupPermissionSaveJob = scope.launch(Dispatchers.IO) {
+            if (granted) {
+                val current = notificationStore.preferences()
+                val updated = current.copy(master = true)
+                notificationStore.savePreferences(updated)
+                withContext(Dispatchers.Main) { notificationPreferences = updated }
+            }
+        }
+        // Батарею спрашиваем и при отказе от уведомлений: фоновая синхронизация
+        // всё равно полезна, а запрос однократный.
+        requestBatteryOnce()
+    }
     LaunchedEffect(Unit) {
-        notificationPreferences = withContext(Dispatchers.IO) { notificationStore.preferences() }
+        val loaded = withContext(Dispatchers.IO) { notificationStore.preferences() }
+        notificationPreferences = loaded
+        val shouldAsk = withContext(Dispatchers.IO) {
+            !notificationStore.permissionRequestShown
+        }
+        if (!shouldAsk) {
+            // Диалог уведомлений уже был обработан, но процесс могли убить до
+            // запроса батареи (пока висел системный диалог) — доспрашиваем только батарею.
+            // Не дублируем, если callback уже запустил запрос в этой же пересборке.
+            requestBatteryOnce()
+            return@LaunchedEffect
+        }
+        val notificationsNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (notificationsNeeded) {
+            // Если процесс пересоздали во время системного диалога, callback
+            // будет доставлен сам — не запускаем второй запрос и не трогаем батарею.
+            if (!StartupPermissionGate.notificationLaunchInFlight) {
+                StartupPermissionGate.notificationLaunchInFlight = true
+                requestStartupPermissions.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            // Разрешение уже есть (или SDK ниже 33): спрашиваем только батарею,
+            // не меняя выбор пользователя по master.
+            requestBatteryOnce()
+            withContext(Dispatchers.IO) { notificationStore.permissionRequestShown = true }
+        }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (startupBatteryPromptPending) startupBatteryPromptLeft = true
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (startupBatteryPromptPending && startupBatteryPromptLeft) {
+                        startupBatteryPromptPending = false
+                        startupBatteryPromptLeft = false
+                        scope.launch(Dispatchers.IO) { notificationStore.batteryRequestShown = true }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(state.token) {
+            LaunchedEffect(state.token) {
         val token = state.token
         if (previousToken.value != token) {
-            // Сессия завершилась: запрос вкладки из уведомления больше не
-            // актуален. При холодном старте он не проходит через эффект
-            // HomeScreen, и без сброса после выхода и повторного входа
-            // открывалась бы старая вкладка. При deep-link из уведомления
-            // ждём тихий автологин и применяем вкладку только после токена.
-            if (previousToken.value != null && token == null &&
-                !state.notificationOpenPending
-            ) {
+            val wasLoggedIn = previousToken.value != null
+            // После смены/выхода: предыдущая абонента уведомления больше не
+            // актуальны. Но холодный старт от deep-link уже ведёт через onNewIntent
+            // в этот же поток, и применяем вкладку только после токена.
+            if (wasLoggedIn && token == null && !state.notificationOpenPending) {
                 onTabRequestConsumed()
             }
-            // Настройки уведомлений стираются при выходе; читаем их заново
-            // при любой смене сессии, иначе после повторного входа экран
-            // показывал бы переключатели прошлого абонента.
+            // Настройки меняются в авторизованной части; после выхода/смены абонента
+            // перечитываем. Первый вход (null -> token) тоже перечитывает, потому что
+            // logout стирает prefs и экран не должен показывать старые переключатели.
+            // Свежее стартовое согласие не теряем: ждём сохранение и читаем из store.
+            startupPermissionSaveJob?.join()
             notificationPreferences = withContext(Dispatchers.IO) {
                 NotificationStateStore(context.applicationContext).preferences()
             }

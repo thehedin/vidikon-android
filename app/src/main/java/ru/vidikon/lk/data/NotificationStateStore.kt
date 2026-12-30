@@ -47,6 +47,11 @@ class NotificationStateStore(
         get() = prefs.getBoolean(KEY_BATTERY_REQUEST_SHOWN, false)
         set(value) = prefs.edit { putBoolean(KEY_BATTERY_REQUEST_SHOWN, value) }
 
+    /** Стартовый запрос разрешений показываем один раз при первой установке. */
+    var permissionRequestShown: Boolean
+        get() = prefs.getBoolean(KEY_PERMISSION_REQUEST_SHOWN, false)
+        set(value) = prefs.edit { putBoolean(KEY_PERMISSION_REQUEST_SHOWN, value) }
+
     /** Ключ последнего показанного поста: запасной путь для ответа ВК без id. */
     var lastPostKey: String?
         get() = prefs.getString(KEY_POST, null)
