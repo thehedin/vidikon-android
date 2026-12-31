@@ -105,7 +105,7 @@ class ConnectClientTest {
             captchaToken = "tok",
         ).toMap()
         assertEquals("elementor_pro_forms_send_form", fields["action"])
-        assertEquals("1745", fields["post_id"])
+        assertEquals("1579", fields["post_id"])
         assertEquals("a33b494", fields["form_id"])
         assertEquals("1745", fields["queried_id"])
         assertEquals("Иван", fields["form_fields[name]"])

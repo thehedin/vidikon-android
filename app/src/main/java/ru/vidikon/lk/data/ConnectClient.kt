@@ -94,6 +94,8 @@ class ConnectClient(
         private const val CHECK_ACCEPT_FIELD = "form_fields[field_d238af7]"
 
         // Попап «Оставить заявку» (id 1579), открывается кнопкой «Подключить».
+        // Hidden post_id формы — документ попапа, queried_id — текущая страница /internet/.
+        private const val LEAD_POST_ID = "1579"
         private const val LEAD_FORM_ID = "a33b494"
         private const val LEAD_ACCEPT_FIELD = "form_fields[field_3500ad6]"
 
@@ -222,7 +224,7 @@ class ConnectClient(
         captchaToken: String,
     ): List<Pair<String, String>> = listOf(
         "action" to FORM_ACTION,
-        "post_id" to CHECK_PAGE_ID,
+        "post_id" to LEAD_POST_ID,
         "form_id" to LEAD_FORM_ID,
         "queried_id" to CHECK_PAGE_ID,
         "referer_title" to PAGE_TITLE,
