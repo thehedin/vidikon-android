@@ -91,21 +91,13 @@ jobs:
           VERSION: ${{ steps.pack.outputs.version }}
         run: |
           TAG="v$VERSION"
-          SHA="${GITHUB_SHA:0:7}"
           CHECKSUM=$(sha256sum "Vidikon-$VERSION.apk" | cut -d' ' -f1)
-          NOTES=$(printf '%s\n' \
-            "**Видикон — личный кабинет для Android**" \
-            "" \
-            "### Установка" \
-            "1. Скачайте \`Vidikon-$VERSION.apk\` ниже." \
-            "2. Разрешите установку приложений из неизвестных источников" \
-            "   (Настройки → Безопасность → Установка неизвестных приложений)." \
-            "3. Откройте скачанный файл и подтвердите установку." \
-            "" \
-            "- Версия: $VERSION" \
-            "- Коммит: \`$SHA\`" \
-            "- Минимум: Android 7.0 (API 24)" \
-            "- SHA-256: \`$CHECKSUM\`")
+          if [ "$VERSION" = "1.0.0" ]; then
+            HEADING="## 🎉 Первая стабильная версия"
+          else
+            HEADING="## Видикон для Android — версия $VERSION"
+          fi
+          NOTES=$(sed -e "s|{HEADING}|$HEADING|" -e "s|{VERSION}|$VERSION|g" -e "s|{SHA256}|$CHECKSUM|g" .github/release-notes.md)
           # Release может уже существовать (v1.0.0): пересоздаём его, чтобы дата
           # релиза на главной странице совпадала с датой появления нового APK.
           # Тег с тем же именем оставляем на месте: удаление удалённого тега и
