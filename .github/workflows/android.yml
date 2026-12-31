@@ -113,9 +113,9 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Видикон для Android — версия $VERSION" \
-            --notes "$NOTES" \
-            "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
+          CREATE_ARGS=(--repo "$GITHUB_REPOSITORY" --title "Видикон для Android — версия $VERSION" --notes "$NOTES")
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            CREATE_ARGS+=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$TAG" "${CREATE_ARGS[@]}" "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
 
