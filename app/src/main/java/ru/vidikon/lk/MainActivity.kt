@@ -294,9 +294,14 @@ private fun requestBatteryExemptionOnce(
     context: Context,
     store: NotificationStateStore,
     onShown: () -> Unit = { store.batteryRequestShown = true },
+    launch: ((Intent) -> Unit)? = null,
 ): Boolean {
     val intent = batteryExemptionIntent(context, once = true, store) ?: return false
-    startBatteryExemption(context, intent)
+    if (launch != null) {
+        runCatching { launch(intent) }.onFailure { startBatteryExemption(context, intent) }
+    } else {
+        startBatteryExemption(context, intent)
+    }
     onShown()
     return true
 }
@@ -307,6 +312,9 @@ enum class HomeTab { Balance, Payments, Services, Notifications, Security, Suppo
 private object StartupPermissionGate {
     @Volatile
     var notificationLaunchInFlight: Boolean = false
+
+    @Volatile
+    var batteryLaunchInFlight: Boolean = false
 }
 
 class MainActivity : FragmentActivity() {
@@ -609,17 +617,33 @@ fun VidikonApp(
     // затем — исключение оптимизации батареи. Флаг однократный, чтобы после отказа
     // не дергать пользователя снова.
     var startupPermissionSaveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var startupBatteryPromptPending by remember { mutableStateOf(false) }
-    var startupBatteryPromptLeft by remember { mutableStateOf(false) }
+    // rememberSaveable переживает пересоздание Activity: иначе системный диалог
+    // батареи открывался повторно, пока batteryRequestShown ещё не записан.
+    var startupBatteryPromptPending by rememberSaveable { mutableStateOf(false) }
+    var startupBatteryPromptLeft by rememberSaveable { mutableStateOf(false) }
+    val requestBatteryExemption = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        startupBatteryPromptPending = false
+        startupBatteryPromptLeft = false
+        StartupPermissionGate.batteryLaunchInFlight = false
+        scope.launch(Dispatchers.IO) { notificationStore.batteryRequestShown = true }
+    }
     val requestBatteryOnce: () -> Unit = requestBatteryOnce@{
         if (startupBatteryPromptPending || startupBatteryPromptLeft) return@requestBatteryOnce
+        if (StartupPermissionGate.batteryLaunchInFlight) {
+            startupBatteryPromptPending = true
+            return@requestBatteryOnce
+        }
         requestBatteryExemptionOnce(
             context,
             notificationStore,
             onShown = {
+                StartupPermissionGate.batteryLaunchInFlight = true
                 startupBatteryPromptLeft = false
                 startupBatteryPromptPending = true
             },
+            launch = { intent -> requestBatteryExemption.launch(intent) },
         )
     }
     val requestStartupPermissions = rememberLauncherForActivityResult(
@@ -684,6 +708,7 @@ fun VidikonApp(
                     if (startupBatteryPromptPending && startupBatteryPromptLeft) {
                         startupBatteryPromptPending = false
                         startupBatteryPromptLeft = false
+                        StartupPermissionGate.batteryLaunchInFlight = false
                         scope.launch(Dispatchers.IO) { notificationStore.batteryRequestShown = true }
                     }
                 }
