@@ -98,16 +98,19 @@ jobs:
             HEADING="## Видикон для Android — версия $VERSION"
           fi
           NOTES=$(sed -e "s|{HEADING}|$HEADING|" -e "s|{VERSION}|$VERSION|g" -e "s|{SHA256}|$CHECKSUM|g" .github/release-notes.md)
-          # Release может уже существовать (v1.0.0): пересоздаём его, чтобы дата
-          # релиза на главной странице совпадала с датой появления нового APK.
-          # Тег с тем же именем оставляем на месте: удаление удалённого тега и
-          # повторный push могут конфликтовать с параллельными/повторными запусками.
+          # Пересоздаём релиз, чтобы дата релиза на главной странице совпадала с
+          # датой появления нового APK. Тег тоже пересоздаём на текущий коммит,
+          # чтобы source-архив GitHub соответствовал опубликованному бинарнику.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
-          CREATE_ARGS=(--repo "$GITHUB_REPOSITORY" --title "Видикон для Android — версия $VERSION" --notes "$NOTES")
-          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            CREATE_ARGS+=(--target "$GITHUB_SHA")
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            git push origin ":refs/tags/$TAG"
           fi
-          gh release create "$TAG" "${CREATE_ARGS[@]}" "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Видикон для Android — версия $VERSION" \
+            --notes "$NOTES" \
+            "Vidikon-$VERSION.apk" "Vidikon-$VERSION.apk.sha256"
 
