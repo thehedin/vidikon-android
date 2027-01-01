@@ -100,10 +100,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,6 +124,7 @@ import ru.vidikon.lk.R
 import ru.vidikon.lk.VidikonViewModel
 import ru.vidikon.lk.cabinetCalendar
 import ru.vidikon.lk.data.ConnectClient
+import ru.vidikon.lk.data.applyPhoneInput
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -372,6 +375,60 @@ fun StartField(
             unfocusedLabelColor = colorResource(R.color.start_text_gray),
         ),
         modifier = modifier.fillMaxWidth(),
+    )
+}
+
+/** То же поле с явным курсором: маска телефона должна управлять выделением. */
+@Composable
+fun StartField(
+    label: String,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        label = { Text(text = label, fontSize = 12.sp) },
+        shape = RoundedCornerShape(10.dp),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = colorResource(R.color.vidikon_blue),
+            unfocusedBorderColor = colorResource(R.color.field_border),
+            focusedContainerColor = Color.White,
+            unfocusedContainerColor = Color.White,
+            cursorColor = colorResource(R.color.vidikon_blue),
+            focusedLabelColor = colorResource(R.color.vidikon_blue),
+            unfocusedLabelColor = colorResource(R.color.start_text_gray),
+        ),
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+/** Телефон «Стать клиентом» / проверки адреса: маска и курсор после правки. */
+@Composable
+fun PhoneStartField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+) {
+    StartField(
+        label = "Телефон",
+        value = value,
+        onValueChange = { incoming ->
+            if (incoming.text == value.text) {
+                onValueChange(incoming)
+            } else {
+                val edit = applyPhoneInput(
+                    previousText = value.text,
+                    incomingText = incoming.text,
+                    incomingCursor = incoming.selection.end,
+                )
+                onValueChange(TextFieldValue(edit.text, TextRange(edit.cursor)))
+            }
+        },
+        keyboardType = KeyboardType.Phone,
     )
 }
 
@@ -1006,7 +1063,7 @@ private fun ConnectSuccess(title: String, text: String, onDone: () -> Unit) {
 fun LeadFormScreen(vm: VidikonViewModel, onBack: () -> Unit) {
     val state = vm.uiState
     var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf(TextFieldValue("")) }
     // Согласие на обработку ПД должно быть осознанным действием,
     // а не заранее отмеченной галочкой (152-ФЗ).
     var agreed by remember { mutableStateOf(false) }
@@ -1033,19 +1090,17 @@ fun LeadFormScreen(vm: VidikonViewModel, onBack: () -> Unit) {
                 value = name,
                 onValueChange = { name = it },
             )
-            StartField(
-                label = "Телефон",
+            PhoneStartField(
                 value = phone,
-                onValueChange = { phone = ConnectClient.formatPhone(it) },
-                keyboardType = KeyboardType.Phone,
+                onValueChange = { phone = it },
             )
             AcceptanceRow(agreed = agreed, onChecked = { agreed = it })
             state.leadMessage?.let { message -> ConnectError(message) }
             SubmitButton(
                 text = "Отправить",
-                enabled = name.isNotBlank() && ConnectClient.isPhoneComplete(phone) && agreed,
+                enabled = name.isNotBlank() && ConnectClient.isPhoneComplete(phone.text) && agreed,
                 busy = state.leadBusy,
-                onClick = { vm.submitLead(name = name, phone = phone) },
+                onClick = { vm.submitLead(name = name, phone = phone.text) },
             )
         }
     }
@@ -1059,7 +1114,7 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
     var building by remember { mutableStateOf("") }
     var flat by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf(TextFieldValue("")) }
     // Согласие на обработку ПД должно быть осознанным действием,
     // а не заранее отмеченной галочкой (152-ФЗ).
     var agreed by remember { mutableStateOf(false) }
@@ -1139,18 +1194,16 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
                 value = name,
                 onValueChange = { name = it },
             )
-            StartField(
-                label = "Телефон",
+            PhoneStartField(
                 value = phone,
-                onValueChange = { phone = ConnectClient.formatPhone(it) },
-                keyboardType = KeyboardType.Phone,
+                onValueChange = { phone = it },
             )
             AcceptanceRow(agreed = agreed, onChecked = { agreed = it })
             state.checkMessage?.let { message -> ConnectError(message) }
             SubmitButton(
                 text = "Отправить",
                 enabled = street.isNotBlank() && building.isNotBlank() &&
-                    ConnectClient.isPhoneComplete(phone) && agreed,
+                    ConnectClient.isPhoneComplete(phone.text) && agreed,
                 busy = state.checkBusy,
                 onClick = {
                     vm.submitConnectionCheck(
@@ -1158,7 +1211,7 @@ fun ConnectionCheckScreen(vm: VidikonViewModel, onBack: () -> Unit) {
                         building = building,
                         flat = flat,
                         name = name,
-                        phone = phone,
+                        phone = phone.text,
                     )
                 },
             )
