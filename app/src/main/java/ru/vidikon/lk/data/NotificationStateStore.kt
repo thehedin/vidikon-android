@@ -92,6 +92,28 @@ class NotificationStateStore(
         get() = prefs.getLong(scoped(KEY_LAST_BALANCE_CHECK), 0L)
         set(value) = prefs.edit { putLong(scoped(KEY_LAST_BALANCE_CHECK), value) }
 
+    /** Месяц успешной проверки блокировки по балансу 1-го числа. */
+    var balanceBlockNoticeCheckedCycle: String?
+        get() = prefs.getString(scoped(KEY_BALANCE_BLOCK_NOTICE_CHECKED), null)
+        set(value) = prefs.edit {
+            if (value == null) {
+                remove(scoped(KEY_BALANCE_BLOCK_NOTICE_CHECKED))
+            } else {
+                putString(scoped(KEY_BALANCE_BLOCK_NOTICE_CHECKED), value)
+            }
+        }
+
+    /** Месяц, в котором уже ушло уведомление о блокировке по балансу. */
+    var balanceBlockNoticeSentCycle: String?
+        get() = prefs.getString(scoped(KEY_BALANCE_BLOCK_NOTICE_SENT), null)
+        set(value) = prefs.edit {
+            if (value == null) {
+                remove(scoped(KEY_BALANCE_BLOCK_NOTICE_SENT))
+            } else {
+                putString(scoped(KEY_BALANCE_BLOCK_NOTICE_SENT), value)
+            }
+        }
+
     /** Месяц, в котором уже было показано уведомление о недостатке средств. */
     var balanceNotifiedCycle: String?
         get() = prefs.getString(scoped(KEY_BALANCE_NOTIFIED_CYCLE), null)
@@ -236,6 +258,8 @@ class NotificationStateStore(
         const val KEY_LAST_PAYMENT_CHECK = "last_payment_check_at"
         const val KEY_LAST_BALANCE_CHECK = "last_balance_check_at"
         const val KEY_BALANCE_NOTIFIED_CYCLE = "balance_notified_cycle"
+        const val KEY_BALANCE_BLOCK_NOTICE_CHECKED = "balance_block_notice_checked"
+        const val KEY_BALANCE_BLOCK_NOTICE_SENT = "balance_block_notice_sent"
         const val KEY_SCHEDULE_VERSION = "schedule_version"
         const val KEY_BATTERY_REQUEST_SHOWN = "battery_request_shown"
         const val KEY_PERMISSION_REQUEST_SHOWN = "permission_request_shown"

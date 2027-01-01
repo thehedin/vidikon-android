@@ -334,6 +334,10 @@ class MainActivity : FragmentActivity() {
     private val requestedProfileId = mutableStateOf<String?>(null)
     private val profileRequestVersion = mutableIntStateOf(0)
 
+    /** Сумма формы пополнения из уведомления о блокировке по балансу. */
+    private val requestedTopUpAmount = mutableStateOf<String?>(null)
+    private val topUpRequestVersion = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Флаг demo читаем только в debug: release extra не включает.
@@ -354,6 +358,8 @@ class MainActivity : FragmentActivity() {
             profileRequestVersion.intValue = savedInstanceState.getInt(KEY_PROFILE_VERSION, 0)
             requestedTab.value = restoreTab(savedInstanceState.getString(KEY_REQUESTED_TAB))
             requestedProfileId.value = savedInstanceState.getString(KEY_REQUESTED_PROFILE)
+            requestedTopUpAmount.value = savedInstanceState.getString(KEY_REQUESTED_TOP_UP)
+            topUpRequestVersion.intValue = savedInstanceState.getInt(KEY_TOP_UP_VERSION, 0)
             deepLinkConsumed = savedInstanceState.getBoolean(KEY_DEEP_LINK_CONSUMED, false)
             // После смерти процесса исходный intent снова несёт extras.
             // Повторно применяем только если deep-link ещё не был обработан.
@@ -373,10 +379,17 @@ class MainActivity : FragmentActivity() {
                     tabRequestVersion = requestedTabVersion.intValue,
                     requestedProfileId = requestedProfileId.value,
                     profileRequestVersion = profileRequestVersion.intValue,
+                    requestedTopUpAmount = requestedTopUpAmount.value,
+                    topUpRequestVersion = topUpRequestVersion.intValue,
                     onProfileRequestHandled = {
                         requestedProfileId.value = null
                         intent?.removeExtra(AppNotifications.EXTRA_PROFILE_ID)
                         profileRequestVersion.intValue += 1
+                    },
+                    onTopUpRequestHandled = {
+                        requestedTopUpAmount.value = null
+                        intent?.removeExtra(AppNotifications.EXTRA_OPEN_TOP_UP)
+                        intent?.removeExtra(AppNotifications.EXTRA_TOP_UP_AMOUNT)
                     },
                     onTabRequestConsumed = {
                         requestedTab.value = HomeTab.Balance
@@ -413,6 +426,7 @@ class MainActivity : FragmentActivity() {
             applyNotificationIntent(intent)
             requestedTabVersion.intValue += 1
             profileRequestVersion.intValue += 1
+            topUpRequestVersion.intValue += 1
         }
     }
 
@@ -422,6 +436,8 @@ class MainActivity : FragmentActivity() {
         outState.putString(KEY_REQUESTED_TAB, requestedTab.value.name)
         outState.putString(KEY_REQUESTED_PROFILE, requestedProfileId.value)
         outState.putInt(KEY_PROFILE_VERSION, profileRequestVersion.intValue)
+        outState.putString(KEY_REQUESTED_TOP_UP, requestedTopUpAmount.value)
+        outState.putInt(KEY_TOP_UP_VERSION, topUpRequestVersion.intValue)
         outState.putBoolean(KEY_DEEP_LINK_CONSUMED, deepLinkConsumed)
     }
 
@@ -435,13 +451,18 @@ class MainActivity : FragmentActivity() {
         val tabExtra = intent.getStringExtra(AppNotifications.EXTRA_OPEN_TAB)
             ?: return // обычный запуск с лаунчера — не deep-link
         val profileExtra = intent.getStringExtra(AppNotifications.EXTRA_PROFILE_ID)
+        val openTopUp = intent.getBooleanExtra(AppNotifications.EXTRA_OPEN_TOP_UP, false)
+        val topUpAmount = intent.getStringExtra(AppNotifications.EXTRA_TOP_UP_AMOUNT)
         // Extra одноразовый: поворот экрана не должен повторно применять
         // старую навигацию из уведомления (после смерти процесса система
         // отдаёт исходный intent заново — это нужный случай).
         intent.removeExtra(AppNotifications.EXTRA_OPEN_TAB)
         intent.removeExtra(AppNotifications.EXTRA_PROFILE_ID)
+        intent.removeExtra(AppNotifications.EXTRA_OPEN_TOP_UP)
+        intent.removeExtra(AppNotifications.EXTRA_TOP_UP_AMOUNT)
         requestedTab.value = AppNotifications.tabFromExtra(tabExtra)
         requestedProfileId.value = profileExtra
+        requestedTopUpAmount.value = if (openTopUp) topUpAmount else null
         deepLinkConsumed = false
         vm.beginNotificationOpen()
     }
@@ -454,6 +475,8 @@ class MainActivity : FragmentActivity() {
         const val KEY_REQUESTED_TAB = "requested_tab"
         const val KEY_REQUESTED_PROFILE = "requested_profile"
         const val KEY_PROFILE_VERSION = "profile_request_version"
+        const val KEY_REQUESTED_TOP_UP = "requested_top_up"
+        const val KEY_TOP_UP_VERSION = "top_up_request_version"
         const val KEY_DEEP_LINK_CONSUMED = "deep_link_consumed"
     }
 
@@ -476,7 +499,10 @@ fun VidikonApp(
     tabRequestVersion: Int = 0,
     requestedProfileId: String? = null,
     profileRequestVersion: Int = 0,
+    requestedTopUpAmount: String? = null,
+    topUpRequestVersion: Int = 0,
     onProfileRequestHandled: () -> Unit = {},
+    onTopUpRequestHandled: () -> Unit = {},
     onTabRequestConsumed: () -> Unit = {},
     onPaymentClosedToBalance: () -> Unit = {},
 ) {
@@ -847,6 +873,17 @@ fun VidikonApp(
     // Синяя шапка кабинета видна только без замка, итога оплаты и шлюза:
     // на светлых оверлеях светлые иконки статус-бара пропали бы.
     val lockVisible = appLocked && (securitySettings.enabled || securitySettings.corrupted)
+    val greetingOnScreen = greetingVisible(
+        greetingActive = state.greetingActive,
+        lockVisible = lockVisible,
+    )
+    // После раскрытия круга приветствие уже закрывает весь экран: под ним
+    // можно держать кабинет, чтобы уход вверх открывал главную, а не логин
+    // с номером договора.
+    var greetingCovered by remember { mutableStateOf(false) }
+    LaunchedEffect(greetingOnScreen) {
+        if (!greetingOnScreen) greetingCovered = false
+    }
     val cabinetHeaderVisible = securityLoaded &&
         state.pendingToken == null &&
         state.token != null &&
@@ -887,25 +924,49 @@ fun VidikonApp(
                             // Отказ от смены пароля завершает запрос из уведомления:
                             // иначе после возврата сессии снова переключим абонента.
                             onProfileRequestHandled()
+                            onTopUpRequestHandled()
                             onTabRequestConsumed()
                         }
                     },
                 )
                 // Приветствие не стартует под PIN: иначе анимация досрочно
                 // вызовет dismissGreeting, и после разблокировки имя не покажется.
-                state.token != null -> if (greetingVisible(
-                        greetingActive = state.greetingActive,
-                        lockVisible = lockVisible,
+                state.token != null -> {
+                    // Пока круг раскрывается, под приветствием остаётся фон
+                    // предыдущего экрана: логин при ручном входе, сплэш при
+                    // автовходе. После покрытия всего экрана фон меняется на
+                    // кабинет — иначе 600 мс выхода показывают логин с договором.
+                    val underlay = greetingUnderlay(
+                        greetingFromAutoLogin = state.greetingFromAutoLogin,
+                        greetingCovered = greetingCovered && greetingOnScreen,
                     )
-                ) {
-                    // Под приветствием остаётся фон предыдущего экрана: логин
-                    // при ручном входе, брендовый сплэш при автовходе —
-                    // круг-приветствие раскрывается прямо поверх него,
-                    // как в референсе.
                     Box(modifier = Modifier.fillMaxSize()) {
-                        // Фон выбирается по источнику входа: autoLoggingIn к этому
-                        // моменту уже погашен, поэтому отдельный флаг.
-                        if (state.greetingFromAutoLogin) {
+                        if (!greetingOnScreen || underlay == GreetingUnderlay.HOME) {
+                            HomeScreen(
+                                padding = padding,
+                                vm = vm,
+                                initialTab = initialTab,
+                                tabRequestVersion = tabRequestVersion,
+                                requestedProfileId = requestedProfileId,
+                                requestedTopUpAmount = requestedTopUpAmount,
+                                topUpRequestVersion = topUpRequestVersion,
+                                onTopUpRequestHandled = onTopUpRequestHandled,
+                                onTabRequestConsumed = onTabRequestConsumed,
+                                notificationPreferences = notificationPreferences,
+                                onNotificationPreferencesChange = { updated ->
+                                    notificationPreferences = updated
+                                    notificationStore.savePreferences(updated)
+                                },
+                                // Пароль сохраняет модель профиля; здесь нужно только
+                                // закрыть экран после успешной смены.
+                                onPasswordChanged = { },
+                                securityStore = securityStore,
+                                securitySettings = securitySettings,
+                                onSecurityChanged = refreshSecurity,
+                                onWipeAll = wipeAllData,
+                                appLocked = lockVisible,
+                            )
+                        } else if (underlay == GreetingUnderlay.SPLASH) {
                             SplashView()
                         } else {
                             LoginScreen(
@@ -915,32 +976,17 @@ fun VidikonApp(
                                 onLogin = { _, _ -> },
                             )
                         }
-                        GreetingScreen(
-                            name = greetingName(vm.uiState.activeProfile?.fio),
-                            onFinished = { vm.dismissGreeting() },
-                        )
+                        if (greetingOnScreen) {
+                            GreetingScreen(
+                                name = greetingName(vm.uiState.activeProfile?.fio),
+                                onCovered = { greetingCovered = true },
+                                onFinished = {
+                                    greetingCovered = false
+                                    vm.dismissGreeting()
+                                },
+                            )
+                        }
                     }
-                } else {
-                    HomeScreen(
-                        padding = padding,
-                        vm = vm,
-                        initialTab = initialTab,
-                        tabRequestVersion = tabRequestVersion,
-                        onTabRequestConsumed = onTabRequestConsumed,
-                        notificationPreferences = notificationPreferences,
-                        onNotificationPreferencesChange = { updated ->
-                            notificationPreferences = updated
-                            notificationStore.savePreferences(updated)
-                        },
-                        // Пароль сохраняет модель профиля; здесь нужно только
-                        // закрыть экран после успешной смены.
-                        onPasswordChanged = { },
-                        securityStore = securityStore,
-                        securitySettings = securitySettings,
-                        onSecurityChanged = refreshSecurity,
-                        onWipeAll = wipeAllData,
-                        appLocked = lockVisible,
-                    )
                 }
                 // Автовход по сохранённому профилю или ещё читающиеся профили:
                 // стартовый флоу не показываем — брендовый сплэш (иначе экран
@@ -961,7 +1007,9 @@ fun VidikonApp(
             // Системный спиннер не нужен, пока автовход показывает брендовый
             // сплэш: два лоадера поверх друг друга выглядели бы дублированием.
             val splashActive = state.autoLoggingIn && state.token == null
-            if ((state.loading || state.profileBusy) && !splashActive) {
+            // Пока приветствие на экране, кабинет уже может грузиться под ним:
+            // системный спиннер не должен перекрывать сцену с именем.
+            if ((state.loading || state.profileBusy) && !splashActive && !greetingOnScreen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2025,6 +2073,10 @@ fun HomeScreen(
     vm: VidikonViewModel,
     initialTab: HomeTab = HomeTab.Balance,
     tabRequestVersion: Int = 0,
+    requestedProfileId: String? = null,
+    requestedTopUpAmount: String? = null,
+    topUpRequestVersion: Int = 0,
+    onTopUpRequestHandled: () -> Unit = {},
     onTabRequestConsumed: () -> Unit = {},
     notificationPreferences: NotificationPreferences,
     onNotificationPreferencesChange: (NotificationPreferences) -> Unit,
@@ -2141,6 +2193,46 @@ fun HomeScreen(
         // и повторного входа (без смерти процесса) не открывалась старая вкладка.
         vm.consumeNotificationOpen()
         onTabRequestConsumed()
+    }
+
+    // Тап по уведомлению о блокировке по балансу открывает ту же форму
+    // пополнения, что кнопка «Пополнить» на главной, с уже подставленной суммой.
+    LaunchedEffect(
+        topUpRequestVersion,
+        requestedTopUpAmount,
+        requestedProfileId,
+        state.token,
+        state.pendingToken,
+        state.notificationOpenPending,
+        state.activeProfileId,
+        state.loading,
+        state.profileBusy,
+        state.paymentBusy,
+        state.paymentGatewayUrl,
+        state.paymentResult,
+        state.paymentResultPending,
+        appLocked,
+    ) {
+        val amount = requestedTopUpAmount ?: return@LaunchedEffect
+        if (appLocked) return@LaunchedEffect
+        if (state.token == null || state.pendingToken != null) return@LaunchedEffect
+        if (state.notificationOpenPending) return@LaunchedEffect
+        if (requestedProfileId != null && requestedProfileId != state.activeProfileId) {
+            return@LaunchedEffect
+        }
+        if (state.loading || state.profileBusy) return@LaunchedEffect
+        if (shouldDeferNotificationNavigation(
+                state.paymentBusy,
+                state.paymentGatewayUrl != null,
+                state.paymentResult != null || state.paymentResultPending,
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        tab = HomeTab.Balance
+        vm.openPaymentForm(amount)
+        subScreen = HomeSubScreen.PAY
+        onTopUpRequestHandled()
     }
 
     LaunchedEffect(state.savedProfiles.size) {
@@ -3716,24 +3808,50 @@ fun BalanceContent(
     val rent = accounts.mapNotNull { parseMoney(it.rent) }.filter { it > 0 }.sum()
     val showForecast = balanceValue != null && rent > 0
     val current = balanceValue ?: 0.0
-    val suggestedSum = if (showForecast && current + 0.005 < rent) {
+    val balanceBlocked = accountsBalanceBlocked(accounts)
+    val resumeAmount = if (balanceBlocked) {
+        balanceBlockResumeAmount(balance?.balance, accounts)
+    } else {
+        null
+    }
+    val suggestedSum = if (balanceBlocked && resumeAmount != null) {
+        amountInput(resumeAmount)
+    } else if (showForecast && current + 0.005 < rent) {
         amountInput(rent - current)
     } else {
         null
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = if (balanceBlocked) {
+                CardDefaults.cardColors(
+                    containerColor = Color(0xFFD32F2F),
+                    contentColor = Color.White,
+                )
+            } else {
+                CardDefaults.cardColors()
+            },
+        ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = balance?.balance ?: "—",
                     style = MaterialTheme.typography.displaySmall,
+                    color = if (balanceBlocked) Color.White else Color.Unspecified,
                 )
                 Text(
                     text = balance?.currency ?: "",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = if (balanceBlocked) Color.White else Color.Unspecified,
                 )
             }
+        }
+        if (balanceBlocked && resumeAmount != null) {
+            Text(
+                text = balanceBlockHomeText(resumeAmount),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         // Та же компактная кнопка, что «Чат в Telegram» в поддержке;
         // открывает ту же форму оплаты, что кнопка «Оплатить».
@@ -3743,7 +3861,7 @@ fun BalanceContent(
         ) {
             Text(text = "Пополнить", style = MaterialTheme.typography.bodySmall)
         }
-        if (showForecast) {
+        if (homeChargeForecastVisible(balanceBlocked, showForecast)) {
             val days = daysUntilNextCharge()
             val enough = current + 0.005 >= rent
             Column(
@@ -3822,16 +3940,7 @@ private fun isValidIsoDate(value: String): Boolean {
 }
 
 /** Значение для поля «Сумма платежа»: без валюты, с точкой как разделителем. */
-private fun amountInput(value: Double): String {
-    // BigDecimal, а не double: 1.005 * 100 = 100.49999..., и копейка терялась.
-    val rounded = java.math.BigDecimal.valueOf(value)
-        .setScale(2, java.math.RoundingMode.HALF_UP)
-    return if (rounded.stripTrailingZeros().scale() <= 0) {
-        rounded.toBigInteger().toString()
-    } else {
-        rounded.toPlainString()
-    }
-}
+internal fun amountInput(value: Double): String = balanceBlockTopUpInput(value)
 
 @Composable
 fun PaymentsContent(
@@ -5336,3 +5445,26 @@ private fun PaymentResultScreen(
 /** Приветствие с ФИО показывается только в разблокированной сессии. */
 internal fun greetingVisible(greetingActive: Boolean, lockVisible: Boolean): Boolean =
     greetingActive && !lockVisible
+
+/** Фон под приветствием: логин или сплэш только пока круг ещё раскрывается. */
+internal enum class GreetingUnderlay { LOGIN, SPLASH, HOME }
+
+/**
+ * Пока круг не закрыл экран, под приветствием нужен предыдущий фон.
+ * После покрытия и после окончания приветствия показывается кабинет,
+ * а не экран входа с номером договора.
+ */
+internal fun greetingUnderlay(
+    greetingFromAutoLogin: Boolean,
+    greetingCovered: Boolean,
+): GreetingUnderlay = when {
+    greetingCovered -> GreetingUnderlay.HOME
+    greetingFromAutoLogin -> GreetingUnderlay.SPLASH
+    else -> GreetingUnderlay.LOGIN
+}
+
+/** Главная открывается, как только приветствие снято или уже закрыло экран. */
+internal fun homeVisibleAfterWelcome(
+    greetingOnScreen: Boolean,
+    greetingCovered: Boolean,
+): Boolean = !greetingOnScreen || greetingCovered

@@ -198,9 +198,17 @@ class VidikonSyncWorker(
         val runBalance = preferences.balance && !balancePaused &&
             calendar.get(Calendar.DAY_OF_MONTH) >= BALANCE_CHECK_DAY &&
             now - state.lastBalanceCheckAt >= BALANCE_INTERVAL_MS
+        // 1-го числа отдельно смотрим, не заблокированы ли услуги по балансу.
+        val runBlockNotice = shouldRunBalanceBlockNoticeCheck(
+            dayOfMonth = calendar.get(Calendar.DAY_OF_MONTH),
+            monthKey = currentMonthKey,
+            checkedCycle = state.balanceBlockNoticeCheckedCycle,
+            sentCycle = state.balanceBlockNoticeSentCycle,
+            balanceNotificationsEnabled = preferences.balance,
+        )
 
         // Если проверки для этого абонента не нужны — в кабинет не входим.
-        if (!runPayments && !runBalance) return
+        if (!runPayments && !runBalance && !runBlockNotice) return
         // Профиль могли удалить, пока воркер читал список.
         if (!profileExists(profileId, profileStore)) return
 
@@ -208,7 +216,11 @@ class VidikonSyncWorker(
         try {
             when (val result = repository.login(login, password)) {
                 is LoginResult.Success -> {
-                    val dashboard = if (runBalance) attemptOrNull { repository.dashboard() } else null
+                    val dashboard = if (runBalance || runBlockNotice) {
+                        attemptOrNull { repository.dashboard() }
+                    } else {
+                        null
+                    }
                     if (dashboard != null && profileId != LEGACY_PROFILE_ID) {
                         // Снимок для списка профилей: фоновой проверке он нужен
                         // не меньше, чем экрану «Баланс».
@@ -256,6 +268,20 @@ class VidikonSyncWorker(
                                         calendar = monthCalendar,
                                     )
                                     state.lastBalanceCheckAt = System.currentTimeMillis()
+                                }
+                            }
+                        }
+                    }
+                    if (runBlockNotice) {
+                        if (dashboard != null && dashboard.accounts.isNotEmpty()) {
+                            publish {
+                                if (profileExists(profileId, profileStore)) {
+                                    checkBalanceBlockNotice(
+                                        state = state,
+                                        dashboard = dashboard,
+                                        profileId = profileId,
+                                        monthKey = currentMonthKey,
+                                    )
                                 }
                             }
                         }
@@ -314,6 +340,40 @@ class VidikonSyncWorker(
         val now = System.currentTimeMillis()
         if (payments) state.lastPaymentCheckAt = now
         if (balance) state.lastBalanceCheckAt = now
+    }
+
+    /**
+     * 1-го числа: одно уведомление, только если услуги заблокированы по балансу.
+     * Административная и добровольная блокировки пропускаются.
+     */
+    private fun checkBalanceBlockNotice(
+        state: NotificationStateStore,
+        dashboard: Dashboard,
+        profileId: String,
+        monthKey: String,
+    ) {
+        val plan = planBalanceBlockNotice(
+            dayOfMonth = 1,
+            monthKey = monthKey,
+            sentCycle = state.balanceBlockNoticeSentCycle,
+            balance = dashboard.balance.balance,
+            accounts = dashboard.accounts,
+        )
+        if (plan.notify) {
+            val amount = plan.amount ?: return
+            if (!AppNotifications.showBalanceBlockNotice(
+                    context = applicationContext,
+                    profileId = profileId,
+                    amount = amount,
+                )
+            ) {
+                return
+            }
+            state.balanceBlockNoticeSentCycle = monthKey
+        }
+        if (plan.markChecked) {
+            state.balanceBlockNoticeCheckedCycle = monthKey
+        }
     }
 
     /** Есть ли хоть один абонент, для которого имеют смысл новости ВК. */

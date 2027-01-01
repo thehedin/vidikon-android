@@ -76,6 +76,34 @@ class Wave4AuditTest {
     }
 
     @Test
+    fun welcomeExitOpensHomeWithoutContractLoginScreen() {
+        // Пока круг раскрывается, ручной вход ещё держит логин под приветствием.
+        assertEquals(
+            GreetingUnderlay.LOGIN,
+            greetingUnderlay(greetingFromAutoLogin = false, greetingCovered = false),
+        )
+        assertEquals(
+            GreetingUnderlay.SPLASH,
+            greetingUnderlay(greetingFromAutoLogin = true, greetingCovered = false),
+        )
+        assertFalse(homeVisibleAfterWelcome(greetingOnScreen = true, greetingCovered = false))
+
+        // Как только круг закрыл экран, фон — кабинет: уход приветствия
+        // больше не показывает логин с номером договора.
+        assertEquals(
+            GreetingUnderlay.HOME,
+            greetingUnderlay(greetingFromAutoLogin = false, greetingCovered = true),
+        )
+        assertEquals(
+            GreetingUnderlay.HOME,
+            greetingUnderlay(greetingFromAutoLogin = true, greetingCovered = true),
+        )
+        assertTrue(homeVisibleAfterWelcome(greetingOnScreen = true, greetingCovered = true))
+        assertTrue(homeVisibleAfterWelcome(greetingOnScreen = false, greetingCovered = false))
+        assertTrue(homeVisibleAfterWelcome(greetingOnScreen = false, greetingCovered = true))
+    }
+
+    @Test
     fun brokenVgroupsPayloadFailsWithShortCabinetMessage() {
         for (payload in listOf("", "not json", """{"error":"SECRET_HTML_BODY"}""")) {
             val error = try {

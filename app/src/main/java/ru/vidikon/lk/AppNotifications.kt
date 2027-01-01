@@ -20,6 +20,8 @@ object AppNotifications {
 
     const val EXTRA_OPEN_TAB = "open_tab"
     const val EXTRA_PROFILE_ID = "profile_id"
+    const val EXTRA_OPEN_TOP_UP = "open_top_up"
+    const val EXTRA_TOP_UP_AMOUNT = "top_up_amount"
     const val TAB_NEWS = "news"
     const val TAB_PAYMENTS = "payments"
     const val TAB_BALANCE = "balance"
@@ -29,6 +31,7 @@ object AppNotifications {
     /** Отдельные диапазоны, чтобы уведомления разных типов не перекрывались. */
     private const val ID_PAYMENT_BASE = 1_000_000
     private const val ID_BALANCE_BASE = 2_000_000
+    private const val ID_BLOCK_NOTICE_BASE = 3_000_000
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -86,6 +89,30 @@ object AppNotifications {
             publicText = "Проверьте баланс лицевого счёта",
             tab = TAB_BALANCE,
             profileId = profileId,
+        )
+    }
+
+    /**
+     * 1-е число: услуги уже заблокированы по балансу.
+     * Тап открывает форму пополнения с той же суммой, что на главной.
+     */
+    fun showBalanceBlockNotice(
+        context: Context,
+        profileId: String,
+        amount: Double,
+    ): Boolean {
+        val text = balanceBlockNoticeText(amount)
+        return show(
+            context = context,
+            id = profileNotificationId(profileId, ID_BLOCK_NOTICE_BASE),
+            channel = CHANNEL_BILLING,
+            title = "Видикон",
+            text = text,
+            publicText = "Проверьте баланс лицевого счёта",
+            tab = TAB_BALANCE,
+            profileId = profileId,
+            openTopUp = true,
+            topUpAmount = balanceBlockTopUpInput(amount),
         )
     }
 
@@ -153,6 +180,7 @@ object AppNotifications {
             val manager = NotificationManagerCompat.from(context)
             manager.cancel(profileNotificationId(profileId, ID_PAYMENT_BASE))
             manager.cancel(profileNotificationId(profileId, ID_BALANCE_BASE))
+            manager.cancel(profileNotificationId(profileId, ID_BLOCK_NOTICE_BASE))
         }
     }
 
@@ -210,8 +238,12 @@ object AppNotifications {
         publicText: String,
         tab: String,
         profileId: String?,
+        openTopUp: Boolean = false,
+        topUpAmount: String? = null,
     ): Boolean = synchronized(notificationStateLock) {
-        showLocked(context, id, channel, title, text, publicText, tab, profileId)
+        showLocked(
+            context, id, channel, title, text, publicText, tab, profileId, openTopUp, topUpAmount,
+        )
     }
 
     /**
@@ -229,6 +261,8 @@ object AppNotifications {
         publicText: String,
         tab: String,
         profileId: String?,
+        openTopUp: Boolean = false,
+        topUpAmount: String? = null,
     ): Boolean {
         // Пока идёт полный выход, фоновый worker не должен показывать или
         // воскрешать уведомления об абоненте, которого уже удаляют.
@@ -238,6 +272,10 @@ object AppNotifications {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_TAB, tab)
             if (profileId != null) putExtra(EXTRA_PROFILE_ID, profileId)
+            if (openTopUp) {
+                putExtra(EXTRA_OPEN_TOP_UP, true)
+                if (!topUpAmount.isNullOrBlank()) putExtra(EXTRA_TOP_UP_AMOUNT, topUpAmount)
+            }
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pendingIntent = PendingIntent.getActivity(context, id, intent, flags)

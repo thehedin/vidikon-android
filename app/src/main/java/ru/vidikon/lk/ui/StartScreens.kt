@@ -70,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -541,6 +542,7 @@ fun GreetingScreen(
     name: String?,
     onFinished: () -> Unit,
     originFraction: Offset = Offset(0.5f, 0.44f),
+    onCovered: () -> Unit = {},
 ) {
     val dayPart = remember { dayPartNow() }
     val configuration = LocalConfiguration.current
@@ -569,10 +571,14 @@ fun GreetingScreen(
     val letters = remember { Animatable(0f) }
     val exit = remember { Animatable(0f) }
     val logoAlpha = remember { Animatable(0f) }
+    val coveredCallback = rememberUpdatedState(onCovered)
 
     LaunchedEffect(Unit) {
         delay(100)
         reveal.animateTo(1f, tween(700, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)))
+        // Круг уже закрыл весь экран: фон логина больше не нужен, иначе
+        // выход приветствия на 600 мс открывает поле с номером договора.
+        coveredCallback.value()
         logoAlpha.animateTo(1f, tween(500))
         lineAlpha.animateTo(1f, tween(500, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)))
         val count = name?.length ?: 0
