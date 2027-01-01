@@ -141,6 +141,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import ru.vidikon.lk.ui.GreetingScreen
 import ru.vidikon.lk.ui.LogoLoader
@@ -4265,6 +4267,15 @@ fun SpendingContent(
         return
     }
     val shownPeriod = period ?: form?.period
+    var contractWidthPx by remember { mutableIntStateOf(0) }
+    var periodLabelWidthPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val leadingWidth = with(density) { maxOf(contractWidthPx, periodLabelWidthPx).toDp() }
+    val leadingModifier = if (contractWidthPx > 0 && periodLabelWidthPx > 0) {
+        Modifier.width(leadingWidth)
+    } else {
+        Modifier
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -4279,28 +4290,55 @@ fun SpendingContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = "Договор:", style = MaterialTheme.typography.titleSmall)
-                        Text(text = form?.contract.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                    Column(modifier = leadingModifier) {
+                        Column(
+                            modifier = Modifier.onGloballyPositioned { coordinates ->
+                                if (coordinates.size.width > contractWidthPx) {
+                                    contractWidthPx = coordinates.size.width
+                                }
+                            },
+                        ) {
+                            Text(text = "Договор:", style = MaterialTheme.typography.titleSmall)
+                            Text(text = form?.contract.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    // Учётка справа от договора, не у правого края.
+                    // 12.dp — внутренний отступ IconButton: левый край блока
+                    // совпадает с видимой стрелкой «назад», а не с её кнопкой.
+                    Column(modifier = Modifier.padding(start = 12.dp)) {
                         Text(text = "Учётная запись:", style = MaterialTheme.typography.titleSmall)
-                        Text(text = form?.account.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = form?.account.orEmpty(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
+                        )
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(text = "Период:", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Период:",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier
+                            .onGloballyPositioned { coordinates ->
+                                if (periodLabelWidthPx == 0) {
+                                    periodLabelWidthPx = coordinates.size.width
+                                }
+                            }
+                            .then(leadingModifier),
+                    )
                     if (shownPeriod != null) {
                         SpendingPeriodPicker(
                             period = shownPeriod,
                             enabled = !busy,
                             onPeriod = onPeriod,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
