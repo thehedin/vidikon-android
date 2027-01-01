@@ -197,7 +197,16 @@ import ru.vidikon.lk.data.Profile
 import ru.vidikon.lk.data.ProfileInfo
 import ru.vidikon.lk.data.TariffOption
 import ru.vidikon.lk.data.ProfileRules
+import ru.vidikon.lk.data.InvoiceChargeRow
+import ru.vidikon.lk.data.InvoiceChargesForm
 import ru.vidikon.lk.data.PromisedPaymentInfo
+import ru.vidikon.lk.data.SPENDING_MONTH_NAMES
+import ru.vidikon.lk.data.SpendingMonth
+import ru.vidikon.lk.data.invoiceMonthLine
+import ru.vidikon.lk.data.INVOICE_PAYMENTS_LABEL
+import ru.vidikon.lk.data.INVOICE_SPEND_LABEL
+import ru.vidikon.lk.data.spendingMonthNext
+import ru.vidikon.lk.data.spendingMonthPrev
 import ru.vidikon.lk.data.SecuritySettings
 import ru.vidikon.lk.data.SecurityStore
 import ru.vidikon.lk.data.ServiceAccount
@@ -1722,7 +1731,7 @@ fun TariffChangeContent(
 }
 
 private enum class HomeSubScreen {
-    PAY, PROMISED, HISTORY, PASSWORD, TARIFF, TARIFF_LIST, TARIFF_CONFIRM, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE,
+    PAY, PROMISED, SPENDING, HISTORY, PASSWORD, TARIFF, TARIFF_LIST, TARIFF_CONFIRM, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE,
     MARKET_ALBUMS, MARKET_PRODUCTS, MARKET_PRODUCT,
 }
 
@@ -2059,7 +2068,7 @@ private fun TabLabel(text: String) {
 /** Глубина подэкранов для направления анимации перехода (push/pop). */
 private fun homeSubScreenDepth(screen: HomeSubScreen?): Int = when (screen) {
     null -> 0
-    HomeSubScreen.PAY, HomeSubScreen.HISTORY, HomeSubScreen.PASSWORD, HomeSubScreen.TARIFF,
+    HomeSubScreen.PAY, HomeSubScreen.SPENDING, HomeSubScreen.HISTORY, HomeSubScreen.PASSWORD, HomeSubScreen.TARIFF,
     HomeSubScreen.NOTIFICATION_SETTINGS, HomeSubScreen.VOLUNTARY, HomeSubScreen.ADD_PROFILE,
     HomeSubScreen.MARKET_ALBUMS,
     -> 1
@@ -2262,6 +2271,7 @@ fun HomeScreen(
         state.tariffChangeBusy,
         state.marketAlbumsBusy,
         state.marketProductsBusy,
+        state.spendingBusy,
     ) {
         val target = subScreen ?: run {
             // Экран закрыт: при следующем открытии любого подэкрана данные
@@ -2291,6 +2301,7 @@ fun HomeScreen(
         }
         val busy = when (target) {
             HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
+            HomeSubScreen.SPENDING -> state.spendingBusy
             HomeSubScreen.PASSWORD -> state.passwordChangeBusy
             HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
             HomeSubScreen.TARIFF -> false
@@ -2304,6 +2315,7 @@ fun HomeScreen(
         val loaded = when (target) {
             HomeSubScreen.PAY -> state.paymentForm != null
             HomeSubScreen.PROMISED -> state.promisedInfo != null
+            HomeSubScreen.SPENDING -> state.spendingForm != null || state.spendingMessage != null
             HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
             HomeSubScreen.TARIFF -> state.tariffAvailable != null
             HomeSubScreen.TARIFF_LIST -> state.tariffOptions.isNotEmpty()
@@ -2330,6 +2342,7 @@ fun HomeScreen(
         when (target) {
             HomeSubScreen.PAY -> vm.openPaymentForm(state.paymentSuggestedSum)
             HomeSubScreen.PROMISED -> vm.openPromisedPayment()
+            HomeSubScreen.SPENDING -> vm.openSpending()
             HomeSubScreen.PASSWORD -> vm.openPasswordChange()
             HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
             HomeSubScreen.TARIFF -> vm.checkTariffAvailability()
@@ -2355,7 +2368,7 @@ fun HomeScreen(
         // висеть, а поздний ответ изменил бы уже другой экран.
         val busy = state.paymentBusy || state.passwordChangeBusy ||
             state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy ||
-            state.marketAlbumsBusy || state.marketProductsBusy
+            state.marketAlbumsBusy || state.marketProductsBusy || state.spendingBusy
         if (closeSubScreenAllowed(busy, state.loading)) {
             when {
                 subScreen == HomeSubScreen.MARKET_PRODUCT -> {
@@ -2382,6 +2395,7 @@ fun HomeScreen(
                     }
                     subScreen = null
                     vm.closePayment()
+                    vm.closeSpending()
                     vm.closeVoluntaryBlock()
                 }
             }
@@ -2728,6 +2742,10 @@ fun HomeScreen(
                             vm.openPromisedPayment()
                             subScreen = HomeSubScreen.PROMISED
                         },
+                        onSpending = {
+                            vm.openSpending()
+                            subScreen = HomeSubScreen.SPENDING
+                        },
                         onHistory = {
                             vm.loadAll()
                             subScreen = HomeSubScreen.HISTORY
@@ -2814,11 +2832,24 @@ fun HomeScreen(
                         onSubmit = { sum -> vm.submitPromisedPayment(sum) },
                         onRetry = { vm.openPromisedPayment() },
                     )
+                    HomeSubScreen.SPENDING -> SpendingContent(
+                        form = state.spendingForm,
+                        rows = state.spendingRows,
+                        period = state.spendingPeriod,
+                        busy = state.spendingBusy,
+                        message = state.spendingMessage,
+                        applied = state.spendingApplied,
+                        onPeriod = { vm.setSpendingPeriod(it) },
+                        onApply = { vm.applySpending() },
+                        onRetry = { vm.openSpending() },
+                    )
                     HomeSubScreen.HISTORY -> PaymentHistoryContent(
                         items = state.payments,
                         promisedItems = state.promisedPayments,
                         from = state.periodFrom,
                         to = state.periodTo,
+                        monthPaymentsAmount = state.monthPaymentsAmount,
+                        monthSpendAmount = state.monthSpendAmount,
                         onShow = { from, to -> vm.setPeriod(from, to) },
                     )
                     HomeSubScreen.PASSWORD -> PasswordChangeContent(
@@ -3036,6 +3067,7 @@ private val HomeHeaderContentHeight = 48.dp
 private fun homeSubScreenTitle(screen: HomeSubScreen, state: UiState): String = when (screen) {
     HomeSubScreen.PAY -> "Оплата"
     HomeSubScreen.PROMISED -> "Обещанный платеж"
+    HomeSubScreen.SPENDING -> "Расход средств"
     HomeSubScreen.HISTORY -> stringResource(R.string.payment_history_title)
     HomeSubScreen.PASSWORD -> "Изменение пароля"
     HomeSubScreen.TARIFF -> "Смена тарифного плана"
@@ -3946,6 +3978,7 @@ internal fun amountInput(value: Double): String = balanceBlockTopUpInput(value)
 fun PaymentsContent(
     onPay: () -> Unit,
     onPromised: () -> Unit,
+    onSpending: () -> Unit,
     onHistory: () -> Unit,
 ) {
     Column(
@@ -3957,6 +3990,9 @@ fun PaymentsContent(
         }
         Button(onClick = onPromised, modifier = Modifier.fillMaxWidth()) {
             Text("Обещанный платеж")
+        }
+        Button(onClick = onSpending, modifier = Modifier.fillMaxWidth()) {
+            Text("Расход средств")
         }
         Button(onClick = onHistory, modifier = Modifier.fillMaxWidth()) {
             Text("История платежей")
@@ -3970,6 +4006,8 @@ fun PaymentHistoryContent(
     promisedItems: List<Payment>,
     from: String,
     to: String,
+    monthPaymentsAmount: String?,
+    monthSpendAmount: String?,
     onShow: (String, String) -> Unit,
 ) {
     // Период — часть состояния экрана: переживает поворот и синхронизируется
@@ -4012,6 +4050,14 @@ fun PaymentHistoryContent(
                 }
             }
         }
+        Text(
+            text = invoiceMonthLine(INVOICE_PAYMENTS_LABEL, monthPaymentsAmount),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            text = invoiceMonthLine(INVOICE_SPEND_LABEL, monthSpendAmount),
+            style = MaterialTheme.typography.bodyMedium,
+        )
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -4072,6 +4118,153 @@ fun PaymentHistoryContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun SpendingContent(
+    form: InvoiceChargesForm?,
+    rows: List<InvoiceChargeRow>,
+    period: SpendingMonth?,
+    busy: Boolean,
+    message: String?,
+    applied: Boolean,
+    onPeriod: (SpendingMonth) -> Unit,
+    onApply: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    if (form == null && message != null && !busy) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+        }
+        return
+    }
+    val shownPeriod = period ?: form?.period
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Договор:", style = MaterialTheme.typography.titleSmall)
+                        Text(text = form?.contract.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Учётная запись:", style = MaterialTheme.typography.titleSmall)
+                        Text(text = form?.account.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = "Период:", style = MaterialTheme.typography.titleSmall)
+                    if (shownPeriod != null) {
+                        SpendingPeriodPicker(
+                            period = shownPeriod,
+                            enabled = !busy,
+                            onPeriod = onPeriod,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Button(
+                    onClick = onApply,
+                    enabled = !busy && shownPeriod != null && form != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Применить")
+                }
+            }
+        }
+        if (busy) {
+            CircularProgressIndicator()
+        }
+        message?.let { Text(text = it, color = MaterialTheme.colorScheme.error) }
+        if (applied) {
+            if (rows.isEmpty()) {
+                Text(text = "", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                rows.forEach { row ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(text = "Тариф", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = row.tariff.orEmpty(),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(text = "Абонентская плата", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = row.subscriptionFee.orEmpty(),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            row.excess?.let { excess ->
+                                Text(text = "Превышение", style = MaterialTheme.typography.bodySmall)
+                                Text(text = excess, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpendingPeriodPicker(
+    period: SpendingMonth,
+    enabled: Boolean,
+    onPeriod: (SpendingMonth) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(
+            onClick = { onPeriod(spendingMonthPrev(period)) },
+            enabled = enabled,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Предыдущий месяц",
+            )
+        }
+        Text(
+            text = SPENDING_MONTH_NAMES.getOrElse(period.month - 1) { period.month.toString() },
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Text(
+            text = period.year.toString(),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        IconButton(
+            onClick = { onPeriod(spendingMonthNext(period)) },
+            enabled = enabled,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Следующий месяц",
+            )
         }
     }
 }

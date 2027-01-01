@@ -36,7 +36,12 @@ import ru.vidikon.lk.data.ProfileInspection
 import ru.vidikon.lk.data.ProfileRules
 import ru.vidikon.lk.data.ProfileState
 import ru.vidikon.lk.data.ProfileStore
+import ru.vidikon.lk.data.InvoiceChargeRow
+import ru.vidikon.lk.data.InvoiceChargesForm
+import ru.vidikon.lk.data.InvoiceMonthTotals
 import ru.vidikon.lk.data.PromisedPaymentInfo
+import ru.vidikon.lk.data.SpendingMonth
+import ru.vidikon.lk.data.spendingCurrentMonth
 import ru.vidikon.lk.data.TariffChangeAccount
 import ru.vidikon.lk.data.TariffChangeInfo
 import ru.vidikon.lk.data.TariffOption
@@ -157,6 +162,13 @@ fun shouldClearNotificationOpenOnManualLoginRefusal(
     terminalRefusal: Boolean,
 ): Boolean = !silent && terminalRefusal && !quietAutoLoginPossible
 
+private data class LoadAllData(
+    val dashboard: Dashboard,
+    val payments: PaymentsResponse,
+    val profile: ProfileInfo,
+    val monthTotals: InvoiceMonthTotals,
+)
+
 data class UiState(
     val loading: Boolean = false,
     val message: String? = null,
@@ -167,6 +179,14 @@ data class UiState(
     /** История уже приходила с кабинета: пустой список — законный ответ. */
     val paymentsLoaded: Boolean = false,
     val promisedPayments: List<Payment> = emptyList(),
+    val monthPaymentsAmount: String? = null,
+    val monthSpendAmount: String? = null,
+    val spendingForm: InvoiceChargesForm? = null,
+    val spendingRows: List<InvoiceChargeRow> = emptyList(),
+    val spendingPeriod: SpendingMonth? = null,
+    val spendingBusy: Boolean = false,
+    val spendingMessage: String? = null,
+    val spendingApplied: Boolean = false,
     val profile: ProfileInfo? = null,
     val vkPosts: List<VkPost> = emptyList(),
     /** Первая попытка загрузки новостей завершилась (успешно или с ошибкой). */
@@ -301,6 +321,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private var pendingWipeFinished: (() -> Unit)? = null
     /** Активная денежная операция: «Назад» не должен обнулять её busy. */
     private var paymentJob: Job? = null
+    private var spendingJob: Job? = null
     /** Опрос зачисления, пока открыт экран результата оплаты. */
     private var resultPollJob: Job? = null
     /** Проверка заявки с показом экрана результата. */
@@ -1073,10 +1094,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     val dashboard = repository.dashboard()
                     val payments = repository.payments(from, to)
                     val profile = repository.profile()
-                    Triple(dashboard, payments, profile)
+                    val monthTotals = repository.invoiceMonthTotals()
+                    LoadAllData(dashboard, payments, profile, monthTotals)
                 }
                 if (generation != loadGeneration) return@launch
-                val (dashboard, payments, profile) = data
+                val (dashboard, payments, profile, monthTotals) = data
                 uiState = uiState.copy(
                     loading = false,
                     balance = dashboard.balance,
@@ -1085,6 +1107,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                     promisedPayments = payments.promised,
                     paymentsLoaded = true,
                     profile = profile,
+                    monthPaymentsAmount = monthTotals.paymentsAmount,
+                    monthSpendAmount = monthTotals.spendAmount,
                 )
                 updateActiveSnapshot(dashboard, payments, profile, generation)
             } catch (exception: SessionExpiredException) {
@@ -1111,13 +1135,19 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         sessionScope.launch {
             uiState = uiState.copy(loading = true)
             try {
-                val result = readSession { repository.payments(from, to) }
+                val result = readSession {
+                    val payments = repository.payments(from, to)
+                    val monthTotals = repository.invoiceMonthTotals()
+                    payments to monthTotals
+                }
                 if (generation != loadGeneration) return@launch
                 uiState = uiState.copy(
                     loading = false,
-                    payments = result.items,
-                    promisedPayments = result.promised,
+                    payments = result.first.items,
+                    promisedPayments = result.first.promised,
                     paymentsLoaded = true,
+                    monthPaymentsAmount = result.second.paymentsAmount,
+                    monthSpendAmount = result.second.spendAmount,
                 )
             } catch (exception: SessionExpiredException) {
                 if (generation == loadGeneration) {
@@ -1192,6 +1222,92 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }.also { paymentJob = it }
+    }
+
+    fun openSpending() {
+        if (isSessionBusy() || uiState.spendingBusy) return
+        uiState = uiState.copy(
+            spendingForm = null,
+            spendingRows = emptyList(),
+            spendingPeriod = spendingCurrentMonth(),
+            spendingBusy = true,
+            spendingMessage = null,
+            spendingApplied = false,
+        )
+        spendingJob = sessionScope.launch {
+            try {
+                val page = readSession { repository.invoiceCharges() }
+                uiState = uiState.copy(
+                    spendingForm = page.form,
+                    spendingRows = page.rows,
+                    spendingPeriod = page.form.period ?: uiState.spendingPeriod ?: spendingCurrentMonth(),
+                    spendingBusy = false,
+                    spendingApplied = page.rows.isNotEmpty(),
+                    spendingMessage = null,
+                )
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    spendingBusy = false,
+                    spendingMessage = exception.message ?: "Не удалось загрузить расход средств",
+                )
+            }
+        }
+    }
+
+    fun setSpendingPeriod(period: SpendingMonth) {
+        uiState = uiState.copy(spendingPeriod = period)
+    }
+
+    fun applySpending() {
+        val period = uiState.spendingPeriod ?: return
+        if (uiState.spendingBusy) return
+        val form = uiState.spendingForm
+        uiState = uiState.copy(spendingBusy = true, spendingMessage = null)
+        spendingJob = sessionScope.launch {
+            try {
+                val page = readSession {
+                    repository.invoiceCharges(period, form?.agrmid, form?.vgid)
+                }
+                uiState = uiState.copy(
+                    spendingForm = page.form.copy(
+                        contract = page.form.contract ?: form?.contract,
+                        agrmid = page.form.agrmid ?: form?.agrmid,
+                        account = page.form.account ?: form?.account,
+                        vgid = page.form.vgid ?: form?.vgid,
+                    ),
+                    spendingRows = page.rows,
+                    spendingPeriod = page.form.period ?: period,
+                    spendingBusy = false,
+                    spendingApplied = true,
+                    spendingMessage = null,
+                )
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    spendingBusy = false,
+                    spendingMessage = exception.message ?: "Не удалось загрузить расход средств",
+                )
+            }
+        }
+    }
+
+    fun closeSpending() {
+        if (spendingJob?.isActive == true) return
+        uiState = uiState.copy(
+            spendingForm = null,
+            spendingRows = emptyList(),
+            spendingPeriod = null,
+            spendingBusy = false,
+            spendingMessage = null,
+            spendingApplied = false,
+        )
     }
 
     fun closePayment() {
@@ -2977,6 +3093,14 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             paymentResultPending = false,
             paymentSuggestedSum = null,
             promisedInfo = null,
+            monthPaymentsAmount = null,
+            monthSpendAmount = null,
+            spendingForm = null,
+            spendingRows = emptyList(),
+            spendingPeriod = null,
+            spendingBusy = false,
+            spendingMessage = null,
+            spendingApplied = false,
             paymentBusy = false,
             paymentMessage = null,
             paymentMessageSuccess = false,
@@ -3186,7 +3310,8 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     private fun isSessionBusy(): Boolean =
         uiState.loading || uiState.passwordChangeBusy || uiState.paymentBusy ||
             uiState.voluntaryBusy || uiState.profileBusy ||
-            uiState.tariffListBusy || uiState.tariffChangeBusy
+            uiState.tariffListBusy || uiState.tariffChangeBusy ||
+            uiState.spendingBusy
 
     private fun restartSessionScope() {
         // Инвалидируем уже начатые загрузки, даже если они успели пережить
@@ -3197,9 +3322,10 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // busy-флаги: иначе tariff/connect/market/payment запирают UI (включая
         // «Назад») до перезапуска процесса. profileBusy не трогаем: его
         // выставляет вызывающий код для новой операции.
-        listOf(paymentJob, resultPollJob, creditCheckJob, quietCreditJob, voluntaryJob, tariffJob, marketJob, connectJob)
+        listOf(paymentJob, spendingJob, resultPollJob, creditCheckJob, quietCreditJob, voluntaryJob, tariffJob, marketJob, connectJob)
             .forEach { it?.cancel() }
         paymentJob = null
+        spendingJob = null
         resultPollJob = null
         creditCheckJob = null
         quietCreditJob = null
@@ -3211,6 +3337,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             loading = false,
             autoLoggingIn = false,
             paymentBusy = false,
+            spendingBusy = false,
             passwordChangeBusy = false,
             voluntaryBusy = false,
             tariffListBusy = false,

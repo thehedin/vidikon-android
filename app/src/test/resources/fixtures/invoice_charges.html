@@ -1,0 +1,55 @@
+<html>
+<body>
+<form class="form-horizontal">
+<div class="panel panel-form">
+<div class="panel-form-table">
+<div class="panel-form-item panel-form-item-label"><p>Договор:<br/></p></div>
+<div class="panel-form-item panel-form-item-value">
+<select name="params[1][agrmid]" id="params_1_agrmid">
+<option value="0">Все договоры</option>
+<option value="37972">175743</option>
+</select>
+</div>
+</div>
+<div class="panel-form-table">
+<div class="panel-form-item panel-form-item-label"><p>Учётная запись:<br/></p></div>
+<div class="panel-form-item panel-form-item-value">
+<select name="params[1][vgid]" id="params_1_vgid">
+<option value="0">Все учетные записи</option>
+</select>
+</div>
+</div>
+<div class="panel-form-table">
+<div class="panel-form-item panel-form-item-label"><p>Период:<br/></p></div>
+<div class="panel-form-item panel-form-item-value">
+<input id="params_1_period_text" readonly="readonly" type="text" />
+<span id="month_field_prev_params_1_period">&nbsp;</span>
+<span id="month_field_next_params_1_period">&nbsp;</span>
+</div>
+</div>
+<input type="submit" name="yt0" value="Применить" />
+</div>
+<fieldset style="display: none;">
+<script type="text/javascript">$(document).ready(function(){new MonthField({"id":"params_1_period","name":"params[1][period]","value":"2027-01-01","dictionary":{"01":"Январь"}});});</script>
+<script type="text/javascript">$(document).ready(function(){new ParentOf({"parent":"params_1_agrmid","child":"params_1_vgid","options":{"0":["Все учетные записи"],"37972":{"0":"Все учетные записи","62187":"v_172.31.247.150:1"}}});});</script>
+<input type="hidden" value="1" name="step" id="step" />
+<input type="hidden" value="invoice/charges" name="r" id="r" />
+</fieldset>
+</form>
+<table class="panel panel-grid">
+<tbody>
+<tr class="grid-group-header-row"><td class="grid-group-header" colspan="3"><h4>Расход средств</h4></td></tr>
+<tr class="grid-head">
+<th class="first_col">Тариф</th>
+<th>Абонентская плата</th>
+<th>Превышение</th>
+</tr>
+<tr class="panel-grid-row-odd">
+<td data-label="Тариф" colspan="1" class="first_col">Интернет-100 + ТВ</td>
+<td data-label="Абонентская плата">299,00&nbsp; руб.</td>
+<td data-label="Превышение">0,00&nbsp; руб.</td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>

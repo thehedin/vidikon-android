@@ -725,6 +725,51 @@ class CabinetClient {
      * Только история платежей — лёгкий запрос для частых проверок зачисления:
      * полный payments() тянет ещё и историю обещанных платежей.
      */
+    /** Строки «Поступившие платежи…» и «Расход…» со страницы состояния счёта. */
+    suspend fun invoiceMonthTotals(): InvoiceMonthTotals {
+        val page = fetch("/api.php?r=invoice/info")
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val totals = parseInvoiceMonthTotals(page.html)
+        if (totals.paymentsAmount == null && totals.spendAmount == null) {
+            failOnErrorPage(page.html)
+        }
+        return totals
+    }
+
+    /**
+     * Страница «Расход средств». Без периода открывает текущий месяц кабинета;
+     * с периодом повторяет GET «Применить».
+     */
+    suspend fun invoiceCharges(
+        period: SpendingMonth? = null,
+        agrmid: String? = null,
+        vgid: String? = null,
+    ): InvoiceChargesPage {
+        val path = if (period == null) {
+            "/api.php?r=invoice/charges"
+        } else {
+            fullUrl("/api.php").newBuilder()
+                .addQueryParameter("r", "invoice/charges")
+                .addQueryParameter("step", "1")
+                .addQueryParameter("params[1][agrmid]", agrmid?.takeIf { it.isNotBlank() } ?: "0")
+                .addQueryParameter("params[1][vgid]", vgid?.takeIf { it.isNotBlank() } ?: "0")
+                .addQueryParameter("params[1][period]", spendingPeriodValue(period))
+                .addQueryParameter("yt0", "Применить")
+                .build()
+                .toString()
+        }
+        val page = fetch(path)
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        val parsed = parseInvoiceChargesPage(page.html)
+        if (parsed.form.contract == null && parsed.rows.isEmpty()) {
+            failOnErrorPage(page.html)
+            throw IllegalStateException(errorText(page.html) ?: "Не удалось загрузить расход средств")
+        }
+        return parsed
+    }
+
     suspend fun paymentHistory(): List<Payment> {
         val startedEpoch = sessionEpoch.current()
         // История запрашивается и после зачисления: кэш кабинета устарел.

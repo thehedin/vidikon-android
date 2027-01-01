@@ -68,6 +68,14 @@ class VidikonRepository(
     suspend fun payments(from: String? = null, to: String? = null): PaymentsResponse =
         client.payments(from, to)
 
+    suspend fun invoiceMonthTotals(): InvoiceMonthTotals = client.invoiceMonthTotals()
+
+    suspend fun invoiceCharges(
+        period: SpendingMonth? = null,
+        agrmid: String? = null,
+        vgid: String? = null,
+    ): InvoiceChargesPage = client.invoiceCharges(period, agrmid, vgid)
+
     /** Только история платежей — для частых проверок зачисления. */
     suspend fun paymentHistory(): List<Payment> = client.paymentHistory()
 
