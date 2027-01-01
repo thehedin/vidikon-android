@@ -1,0 +1,55 @@
+<html>
+<body>
+<div
+    id="popbox-auto-1"
+    data-popbox-close-on-out-click="false"
+    class="popbox popbox-modal "
+>
+    <div class="popbox-wrap">
+        <div class="popbox-wrap-content">
+            <div class="popbox-content-popbox-auto-1">
+                <div width="400">
+    <div style="padding-bottom: 15px;">
+                    <div style="padding: 3px;color: black">
+                Услуга «Доступный интернет» позволяет посещать социально значимые ресурсы, даже если учётная запись заблокирована.                 При этом не будет списываться оплата и расходоваться трафик. Список доступных ресурсов размещён на сайте                 «<a href='https://freeinternet.gosuslugi.ru/'>Госуслуги</a>».            </div>
+            <div style="padding: 3px;">
+                Во время действия услуги «Доступный интернет» посетить другие ресурсы будет нельзя. Услуга действует 1 день, после чего автоматически отключается.            </div>
+            </div>
+    <div>
+        <div style="padding: 3px;">
+            <button
+                class="btn btn-default social_service_btn_popup_close"
+                style="width: 100%;"
+            >Отмена</button>
+        </div>
+        <div style="padding: 3px;">
+            <button
+                class="btn btn-default social_service_btn_popup_ok"
+                style="width: 100%;"
+            >Подключить услугу</button>
+        </div>
+    </div>
+</div>            </div>
+        </div>
+    </div>
+</div>
+<script type="text/javascript">
+jQuery(function($) {
+            $(".social_service_btn_popup_close").click(function() {
+                window.location.href = "/api.php?r=account/index";
+            });
+
+            $(".social_service_btn_popup_ok").click(function() {
+                jQuery.ajax({
+                    url: "api.php?r=internet/addSocialService",
+                    dataType: "json",
+                    type: "get",
+                    complete: function(result) {
+                        window.location.href = "/api.php?r=account/index";
+                    }
+                });
+            });
+});
+</script>
+</body>
+</html>

@@ -187,6 +187,9 @@ data class UiState(
     val spendingBusy: Boolean = false,
     val spendingMessage: String? = null,
     val spendingApplied: Boolean = false,
+    val availableInternetPage: AvailableInternetPage? = null,
+    val availableInternetBusy: Boolean = false,
+    val availableInternetMessage: String? = null,
     val profile: ProfileInfo? = null,
     val vkPosts: List<VkPost> = emptyList(),
     /** Первая попытка загрузки новостей завершилась (успешно или с ошибкой). */
@@ -322,6 +325,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
     /** Активная денежная операция: «Назад» не должен обнулять её busy. */
     private var paymentJob: Job? = null
     private var spendingJob: Job? = null
+    private var availableInternetJob: Job? = null
     /** Опрос зачисления, пока открыт экран результата оплаты. */
     private var resultPollJob: Job? = null
     /** Проверка заявки с показом экрана результата. */
@@ -1308,6 +1312,81 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             spendingMessage = null,
             spendingApplied = false,
         )
+    }
+
+    fun openAvailableInternet() {
+        if (isSessionBusy() || uiState.availableInternetBusy) return
+        uiState = uiState.copy(
+            availableInternetPage = null,
+            availableInternetBusy = true,
+            availableInternetMessage = null,
+        )
+        availableInternetJob = sessionScope.launch {
+            try {
+                val page = readSession { repository.availableInternetPage() }
+                uiState = uiState.copy(
+                    availableInternetPage = page,
+                    availableInternetBusy = false,
+                    availableInternetMessage = null,
+                )
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    availableInternetBusy = false,
+                    availableInternetMessage = exception.message
+                        ?: "Не удалось загрузить страницу «Доступный интернет»",
+                )
+            }
+        }
+    }
+
+    fun closeAvailableInternet() {
+        // Отмена не шлёт кабинетный запрос: достаточно закрыть экран.
+        // Уже ушедший GET страницы можно оборвать; подключение сюда не входит.
+        if (availableInternetJob?.isActive == true && uiState.availableInternetBusy &&
+            uiState.availableInternetPage != null
+        ) {
+            return
+        }
+        availableInternetJob?.cancel()
+        availableInternetJob = null
+        uiState = uiState.copy(
+            availableInternetPage = null,
+            availableInternetBusy = false,
+            availableInternetMessage = null,
+        )
+    }
+
+    fun connectAvailableInternet(onFinished: () -> Unit = {}) {
+        if (uiState.availableInternetBusy) return
+        uiState = uiState.copy(availableInternetBusy = true, availableInternetMessage = null)
+        availableInternetJob = sessionScope.launch {
+            try {
+                // GET addSocialService, затем dashboard = account/index, как complete на сайте.
+                val dashboard = readSession { repository.connectAvailableInternet() }
+                uiState = uiState.copy(
+                    availableInternetBusy = false,
+                    availableInternetMessage = null,
+                    availableInternetPage = null,
+                    balance = dashboard.balance,
+                    accounts = dashboard.accounts,
+                )
+                onFinished()
+            } catch (exception: SessionExpiredException) {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                uiState = uiState.copy(
+                    availableInternetBusy = false,
+                    availableInternetMessage = exception.message
+                        ?: "Не удалось открыть баланс после подключения",
+                )
+            }
+        }
     }
 
     fun closePayment() {
@@ -3101,6 +3180,9 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             spendingBusy = false,
             spendingMessage = null,
             spendingApplied = false,
+            availableInternetPage = null,
+            availableInternetBusy = false,
+            availableInternetMessage = null,
             paymentBusy = false,
             paymentMessage = null,
             paymentMessageSuccess = false,
@@ -3311,7 +3393,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         uiState.loading || uiState.passwordChangeBusy || uiState.paymentBusy ||
             uiState.voluntaryBusy || uiState.profileBusy ||
             uiState.tariffListBusy || uiState.tariffChangeBusy ||
-            uiState.spendingBusy
+            uiState.spendingBusy || uiState.availableInternetBusy
 
     private fun restartSessionScope() {
         // Инвалидируем уже начатые загрузки, даже если они успели пережить
@@ -3322,10 +3404,11 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
         // busy-флаги: иначе tariff/connect/market/payment запирают UI (включая
         // «Назад») до перезапуска процесса. profileBusy не трогаем: его
         // выставляет вызывающий код для новой операции.
-        listOf(paymentJob, spendingJob, resultPollJob, creditCheckJob, quietCreditJob, voluntaryJob, tariffJob, marketJob, connectJob)
+        listOf(paymentJob, spendingJob, availableInternetJob, resultPollJob, creditCheckJob, quietCreditJob, voluntaryJob, tariffJob, marketJob, connectJob)
             .forEach { it?.cancel() }
         paymentJob = null
         spendingJob = null
+        availableInternetJob = null
         resultPollJob = null
         creditCheckJob = null
         quietCreditJob = null
@@ -3338,6 +3421,7 @@ class VidikonViewModel(application: Application) : AndroidViewModel(application)
             autoLoggingIn = false,
             paymentBusy = false,
             spendingBusy = false,
+            availableInternetBusy = false,
             passwordChangeBusy = false,
             voluntaryBusy = false,
             tariffListBusy = false,

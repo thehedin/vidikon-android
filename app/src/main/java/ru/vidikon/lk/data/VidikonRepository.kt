@@ -76,6 +76,11 @@ class VidikonRepository(
         vgid: String? = null,
     ): InvoiceChargesPage = client.invoiceCharges(period, agrmid, vgid)
 
+    suspend fun availableInternetPage(): ru.vidikon.lk.AvailableInternetPage =
+        client.availableInternetPage()
+
+    suspend fun connectAvailableInternet(): Dashboard = client.connectAvailableInternet()
+
     /** Только история платежей — для частых проверок зачисления. */
     suspend fun paymentHistory(): List<Payment> = client.paymentHistory()
 

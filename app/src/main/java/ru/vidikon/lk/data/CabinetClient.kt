@@ -24,7 +24,12 @@ import okhttp3.Request
 import okhttp3.ResponseBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import ru.vidikon.lk.AvailableInternetPage
+import ru.vidikon.lk.AVAILABLE_INTERNET_CONNECT_PATH
+import ru.vidikon.lk.AVAILABLE_INTERNET_PAGE_PATH
+import ru.vidikon.lk.availableInternetConnectPlan
 import ru.vidikon.lk.cabinetAmount
+import ru.vidikon.lk.parseAvailableInternetPage
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -768,6 +773,45 @@ class CabinetClient {
             throw IllegalStateException(errorText(page.html) ?: "Не удалось загрузить расход средств")
         }
         return parsed
+    }
+
+    /** Страница «Доступный интернет»: только GET, без подключения услуги. */
+    suspend fun availableInternetPage(): AvailableInternetPage {
+        val page = fetch(AVAILABLE_INTERNET_PAGE_PATH)
+        if (looksLikeLogin(page)) throw SessionExpiredException()
+        ensureNotPasswordChange(page)
+        return parseAvailableInternetPage(page.html)
+            ?: throw IllegalStateException(
+                errorText(page.html) ?: "Не удалось загрузить страницу «Доступный интернет»",
+            )
+    }
+
+    /**
+     * Подключает «Доступный интернет» тем же GET ajax, что кнопка сайта,
+     * затем открывает account/index, как complete-обработчик страницы.
+     * Вызывается только по явному нажатию в приложении.
+     */
+    suspend fun connectAvailableInternet(): Dashboard {
+        val plan = availableInternetConnectPlan()
+        try {
+            val page = fetch(
+                plan.request.path.ifBlank { AVAILABLE_INTERNET_CONNECT_PATH },
+                referer = "$BASE_URL$AVAILABLE_INTERNET_PAGE_PATH",
+                ajax = plan.request.ajax,
+            )
+            if (looksLikeLogin(page)) throw SessionExpiredException()
+            ensureNotPasswordChange(page)
+        } catch (exception: SessionExpiredException) {
+            throw exception
+        } catch (exception: PasswordChangeRequiredException) {
+            throw exception
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (_: Exception) {
+            // Сайт в complete всё равно уходит на account/index.
+        }
+        invalidateDashboardIfCurrent(sessionEpoch.current())
+        return dashboard()
     }
 
     suspend fun paymentHistory(): List<Payment> {

@@ -1732,7 +1732,7 @@ fun TariffChangeContent(
 
 private enum class HomeSubScreen {
     PAY, PROMISED, SPENDING, HISTORY, PASSWORD, TARIFF, TARIFF_LIST, TARIFF_CONFIRM, NOTIFICATION_SETTINGS, VOLUNTARY, ADD_PROFILE,
-    MARKET_ALBUMS, MARKET_PRODUCTS, MARKET_PRODUCT,
+    MARKET_ALBUMS, MARKET_PRODUCTS, MARKET_PRODUCT, AVAILABLE_INTERNET,
 }
 
 /** Экран «Тарифы, доступные для смены» (step=2 сайта). */
@@ -2070,7 +2070,7 @@ private fun homeSubScreenDepth(screen: HomeSubScreen?): Int = when (screen) {
     null -> 0
     HomeSubScreen.PAY, HomeSubScreen.SPENDING, HomeSubScreen.HISTORY, HomeSubScreen.PASSWORD, HomeSubScreen.TARIFF,
     HomeSubScreen.NOTIFICATION_SETTINGS, HomeSubScreen.VOLUNTARY, HomeSubScreen.ADD_PROFILE,
-    HomeSubScreen.MARKET_ALBUMS,
+    HomeSubScreen.MARKET_ALBUMS, HomeSubScreen.AVAILABLE_INTERNET,
     -> 1
     HomeSubScreen.PROMISED, HomeSubScreen.TARIFF_LIST, HomeSubScreen.MARKET_PRODUCTS -> 2
     HomeSubScreen.TARIFF_CONFIRM, HomeSubScreen.MARKET_PRODUCT -> 3
@@ -2196,6 +2196,7 @@ fun HomeScreen(
         vm.closeTariffScreens()
         vm.closeVoluntaryBlock()
         vm.closeMarketScreens()
+        vm.closeAvailableInternet()
         subScreen = null
         profilePanelOpen = false
         // Запрос из уведомления применён: сбрасываем его, чтобы после выхода
@@ -2272,6 +2273,7 @@ fun HomeScreen(
         state.marketAlbumsBusy,
         state.marketProductsBusy,
         state.spendingBusy,
+        state.availableInternetBusy,
     ) {
         val target = subScreen ?: run {
             // Экран закрыт: при следующем открытии любого подэкрана данные
@@ -2302,6 +2304,7 @@ fun HomeScreen(
         val busy = when (target) {
             HomeSubScreen.PAY, HomeSubScreen.PROMISED -> state.paymentBusy
             HomeSubScreen.SPENDING -> state.spendingBusy
+            HomeSubScreen.AVAILABLE_INTERNET -> state.availableInternetBusy
             HomeSubScreen.PASSWORD -> state.passwordChangeBusy
             HomeSubScreen.VOLUNTARY -> state.voluntaryBusy
             HomeSubScreen.TARIFF -> false
@@ -2316,6 +2319,8 @@ fun HomeScreen(
             HomeSubScreen.PAY -> state.paymentForm != null
             HomeSubScreen.PROMISED -> state.promisedInfo != null
             HomeSubScreen.SPENDING -> state.spendingForm != null || state.spendingMessage != null
+            HomeSubScreen.AVAILABLE_INTERNET ->
+                state.availableInternetPage != null || state.availableInternetMessage != null
             HomeSubScreen.PASSWORD -> state.passwordChangeForm != null
             HomeSubScreen.TARIFF -> state.tariffAvailable != null
             HomeSubScreen.TARIFF_LIST -> state.tariffOptions.isNotEmpty()
@@ -2343,6 +2348,7 @@ fun HomeScreen(
             HomeSubScreen.PAY -> vm.openPaymentForm(state.paymentSuggestedSum)
             HomeSubScreen.PROMISED -> vm.openPromisedPayment()
             HomeSubScreen.SPENDING -> vm.openSpending()
+            HomeSubScreen.AVAILABLE_INTERNET -> vm.openAvailableInternet()
             HomeSubScreen.PASSWORD -> vm.openPasswordChange()
             HomeSubScreen.VOLUNTARY -> vm.openVoluntaryBlock()
             HomeSubScreen.TARIFF -> vm.checkTariffAvailability()
@@ -2368,7 +2374,8 @@ fun HomeScreen(
         // висеть, а поздний ответ изменил бы уже другой экран.
         val busy = state.paymentBusy || state.passwordChangeBusy ||
             state.voluntaryBusy || state.tariffListBusy || state.tariffChangeBusy ||
-            state.marketAlbumsBusy || state.marketProductsBusy || state.spendingBusy
+            state.marketAlbumsBusy || state.marketProductsBusy || state.spendingBusy ||
+            state.availableInternetBusy
         if (closeSubScreenAllowed(busy, state.loading)) {
             when {
                 subScreen == HomeSubScreen.MARKET_PRODUCT -> {
@@ -2397,6 +2404,7 @@ fun HomeScreen(
                     vm.closePayment()
                     vm.closeSpending()
                     vm.closeVoluntaryBlock()
+                    vm.closeAvailableInternet()
                 }
             }
         }
@@ -2714,6 +2722,10 @@ fun HomeScreen(
                                 vm.openPaymentForm(suggestedSum)
                                 subScreen = HomeSubScreen.PAY
                             },
+                            onAvailableInternet = {
+                                vm.openAvailableInternet()
+                                subScreen = HomeSubScreen.AVAILABLE_INTERNET
+                            },
                         )
                     } else {
                         // На маленьком экране/крупном шрифте блок прогноза
@@ -2729,6 +2741,10 @@ fun HomeScreen(
                                 onTopUp = { suggestedSum ->
                                     vm.openPaymentForm(suggestedSum)
                                     subScreen = HomeSubScreen.PAY
+                                },
+                                onAvailableInternet = {
+                                    vm.openAvailableInternet()
+                                    subScreen = HomeSubScreen.AVAILABLE_INTERNET
                                 },
                             )
                         }
@@ -2842,6 +2858,24 @@ fun HomeScreen(
                         onPeriod = { vm.setSpendingPeriod(it) },
                         onApply = { vm.applySpending() },
                         onRetry = { vm.openSpending() },
+                    )
+                    HomeSubScreen.AVAILABLE_INTERNET -> AvailableInternetContent(
+                        page = state.availableInternetPage,
+                        busy = state.availableInternetBusy,
+                        message = state.availableInternetMessage,
+                        onCancel = {
+                            val cancel = availableInternetCancelAction()
+                            vm.closeAvailableInternet()
+                            tab = cancel.tab
+                            subScreen = null
+                        },
+                        onConnect = {
+                            vm.connectAvailableInternet {
+                                tab = HomeTab.Balance
+                                subScreen = null
+                            }
+                        },
+                        onRetry = { vm.openAvailableInternet() },
                     )
                     HomeSubScreen.HISTORY -> PaymentHistoryContent(
                         items = state.payments,
@@ -3079,6 +3113,7 @@ private fun homeSubScreenTitle(screen: HomeSubScreen, state: UiState): String = 
     HomeSubScreen.MARKET_ALBUMS -> "Другие доступные тарифы"
     HomeSubScreen.MARKET_PRODUCTS -> state.marketAlbumTitle ?: "Тарифы"
     HomeSubScreen.MARKET_PRODUCT -> state.marketProduct?.title ?: "Тариф"
+    HomeSubScreen.AVAILABLE_INTERNET -> AVAILABLE_INTERNET_ENTRY_LABEL
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -3574,6 +3609,7 @@ private fun BalancePagerContent(
     busy: Boolean,
     onSwitch: (String) -> Boolean,
     onTopUp: (String?) -> Unit,
+    onAvailableInternet: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val initialPage = profiles.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
@@ -3692,6 +3728,7 @@ private fun BalancePagerContent(
                     balance = liveBalance,
                     accounts = liveAccounts,
                     onTopUp = onTopUp,
+                    onAvailableInternet = onAvailableInternet,
                 )
             } else {
                 SnapshotBalancePage(profile = profile)
@@ -3708,6 +3745,7 @@ private fun LiveBalancePage(
     balance: BalanceResponse?,
     accounts: List<ServiceAccount>,
     onTopUp: (String?) -> Unit,
+    onAvailableInternet: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -3757,6 +3795,7 @@ private fun LiveBalancePage(
             balance = balance,
             accounts = accounts,
             onTopUp = onTopUp,
+            onAvailableInternet = onAvailableInternet,
         )
     }
 }
@@ -3835,6 +3874,7 @@ fun BalanceContent(
     balance: ru.vidikon.lk.data.BalanceResponse?,
     accounts: List<ru.vidikon.lk.data.ServiceAccount>,
     onTopUp: (String?) -> Unit,
+    onAvailableInternet: () -> Unit = {},
 ) {
     val balanceValue = parseMoney(balance?.balance)
     val rent = accounts.mapNotNull { parseMoney(it.rent) }.filter { it > 0 }.sum()
@@ -3892,6 +3932,14 @@ fun BalanceContent(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         ) {
             Text(text = "Пополнить", style = MaterialTheme.typography.bodySmall)
+        }
+        if (availableInternetButtonVisible(accounts)) {
+            Button(
+                onClick = onAvailableInternet,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(AVAILABLE_INTERNET_ENTRY_LABEL)
+            }
         }
         if (homeChargeForecastVisible(balanceBlocked, showForecast)) {
             val days = daysUntilNextCharge()
@@ -3996,6 +4044,76 @@ fun PaymentsContent(
         }
         Button(onClick = onHistory, modifier = Modifier.fillMaxWidth()) {
             Text("История платежей")
+        }
+    }
+}
+
+@Composable
+fun AvailableInternetContent(
+    page: AvailableInternetPage?,
+    busy: Boolean,
+    message: String?,
+    onCancel: () -> Unit,
+    onConnect: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (page == null && message != null && !busy) {
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                Text("Повторить")
+            }
+            Button(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                Text(AVAILABLE_INTERNET_CANCEL_LABEL)
+            }
+            return@Column
+        }
+        if (page == null) {
+            CircularProgressIndicator()
+            Button(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                Text(AVAILABLE_INTERNET_CANCEL_LABEL)
+            }
+            return@Column
+        }
+        page.paragraphs.forEach { paragraph ->
+            Text(text = paragraph, style = MaterialTheme.typography.bodyMedium)
+        }
+        page.gosuslugiUrl?.let { url ->
+            Text(
+                text = "Госуслуги",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                },
+            )
+        }
+        message?.let { Text(text = it, color = MaterialTheme.colorScheme.error) }
+        if (busy) {
+            CircularProgressIndicator()
+        }
+        // Одна «Отмена», как на сайте: закрывает экран и не шлёт запрос кабинета.
+        Button(
+            onClick = onCancel,
+            enabled = true,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(page.cancelLabel)
+        }
+        Button(
+            onClick = onConnect,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(page.connectLabel)
         }
     }
 }
