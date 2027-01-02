@@ -3883,6 +3883,7 @@ fun BalanceContent(
     val showForecast = balanceValue != null && rent > 0
     val current = balanceValue ?: 0.0
     val balanceBlocked = accountsBalanceBlocked(accounts)
+    val adminBlocked = accountsAdministrativeBlocked(accounts)
     val resumeAmount = if (balanceBlocked) {
         balanceBlockResumeAmount(balance?.balance, accounts)
     } else {
@@ -3895,6 +3896,8 @@ fun BalanceContent(
     } else {
         null
     }
+    val context = LocalContext.current
+    val adminBalanceRed = Color(ADMIN_BLOCK_BALANCE_RED)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Card(
@@ -3912,12 +3915,20 @@ fun BalanceContent(
                 Text(
                     text = balance?.balance ?: "—",
                     style = MaterialTheme.typography.displaySmall,
-                    color = if (balanceBlocked) Color.White else Color.Unspecified,
+                    color = when {
+                        balanceBlocked -> Color.White
+                        adminBlocked -> adminBalanceRed
+                        else -> Color.Unspecified
+                    },
                 )
                 Text(
                     text = balance?.currency ?: "",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (balanceBlocked) Color.White else Color.Unspecified,
+                    color = when {
+                        balanceBlocked -> Color.White
+                        adminBlocked -> adminBalanceRed
+                        else -> Color.Unspecified
+                    },
                 )
             }
         }
@@ -3943,7 +3954,38 @@ fun BalanceContent(
                 Text(AVAILABLE_INTERNET_ENTRY_LABEL)
             }
         }
-        if (homeChargeForecastVisible(balanceBlocked, showForecast)) {
+        if (adminBlocked) {
+            Text(
+                text = ADMIN_BLOCK_HOME_LINE,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Visible,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = ADMIN_BLOCK_CALL_LINE,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Button(
+                    onClick = { openDialer(context, ADMIN_BLOCK_PHONE) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = ADMIN_BLOCK_PHONE,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+        if (homeChargeForecastVisible(balanceBlocked, showForecast, adminBlocked)) {
             val days = daysUntilNextCharge()
             val enough = current + 0.005 >= rent
             Column(

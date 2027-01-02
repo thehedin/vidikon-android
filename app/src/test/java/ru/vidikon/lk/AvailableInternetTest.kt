@@ -30,6 +30,16 @@ class AvailableInternetTest {
         )
         assertFalse(
             availableInternetButtonVisible(
+                listOf(ServiceAccount(status = "Отключена")),
+            ),
+        )
+        assertFalse(
+            availableInternetButtonVisible(
+                listOf(ServiceAccount(status = "Отключено")),
+            ),
+        )
+        assertFalse(
+            availableInternetButtonVisible(
                 listOf(ServiceAccount(status = "Добровольная блокировка")),
             ),
         )

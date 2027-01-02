@@ -74,14 +74,40 @@ internal fun formatBalanceBlockAmount(amount: Double): String {
 internal fun balanceBlockHomeText(amount: Double): String =
     "Блокировка по балансу, необходимо пополнить счет на ${formatBalanceBlockAmount(amount)} рублей для возобновления услуг"
 
-/** Прогноз следующего списания на заблокированном счёте вводит в заблуждение. */
-internal fun homeChargeForecastVisible(balanceBlocked: Boolean, showForecast: Boolean): Boolean =
-    showForecast && !balanceBlocked
+/** Прогноз следующего списания на заблокированном или отключённом счёте вводит в заблуждение. */
+internal fun homeChargeForecastVisible(
+    balanceBlocked: Boolean,
+    showForecast: Boolean,
+    adminBlocked: Boolean = false,
+): Boolean = showForecast && !balanceBlocked && !adminBlocked
 
+/**
+ * Административное отключение: кабинет пишет статус «Отключена» / «Отключено»
+ * и причину не показывает. Старые формулировки с «административ» тоже считаем
+ * этим состоянием. Блокировка из‑за баланса сюда не входит.
+ */
 internal fun isAdministrativeBlockedStatus(status: String?): Boolean {
     val text = normalizeBlockText(status) ?: return false
-    return text.contains("административ") || text.contains("админ")
+    if (isBalanceBlockedStatus(text) || isVoluntaryBlockedStatus(text)) return false
+    if (text.contains("административ") || text.contains("админ")) return true
+    return text.contains("отключен")
 }
+
+internal fun accountsAdministrativeBlocked(accounts: List<ServiceAccount>): Boolean =
+    !accountsBalanceBlocked(accounts) &&
+        accounts.any { isAdministrativeBlockedStatus(it.status) }
+
+/** Тот же красный, что фон карточки баланса при блокировке из‑за баланса. */
+internal const val ADMIN_BLOCK_BALANCE_RED = 0xFFD32F2F
+
+internal const val ADMIN_BLOCK_HOME_LINE =
+    "Учётная запись заблокирована администратором"
+
+internal const val ADMIN_BLOCK_CALL_LINE = "Для возобновления услуг звоните"
+
+internal const val ADMIN_BLOCK_PHONE = "+74912709709"
+
+internal fun adminBlockDialUri(phone: String = ADMIN_BLOCK_PHONE): String = "tel:$phone"
 
 internal fun isVoluntaryBlockedStatus(status: String?): Boolean {
     val text = normalizeBlockText(status) ?: return false
