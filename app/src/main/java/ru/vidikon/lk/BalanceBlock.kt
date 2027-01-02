@@ -101,14 +101,15 @@ internal fun accountsAdministrativeBlocked(accounts: List<ServiceAccount>): Bool
 internal const val ADMIN_BLOCK_BALANCE_RED = 0xFFD32F2F
 
 internal const val ADMIN_BLOCK_HOME_LINE =
-    "Учётная запись заблокирована администратором"
+    "Учётная запись заблокирована"
 
-internal const val ADMIN_BLOCK_CALL_LINE = "Для возобновления услуг звоните"
+internal const val ADMIN_BLOCK_CALL_PREFIX = "Для возобновления услуг"
+
+internal const val ADMIN_BLOCK_CALL_WORD = "звоните"
+
+internal const val ADMIN_BLOCK_CALL_LINE = ADMIN_BLOCK_CALL_PREFIX + " " + ADMIN_BLOCK_CALL_WORD
 
 internal const val ADMIN_BLOCK_PHONE = "+74912709709"
-
-/** Короткая подпись кнопки: полный номер на узком экране в кнопку не помещается. */
-internal const val ADMIN_BLOCK_PHONE_LABEL = "709709"
 
 internal fun adminBlockDialUri(phone: String = ADMIN_BLOCK_PHONE): String = "tel:$phone"
 
