@@ -64,6 +64,7 @@ class AdminBlockTest {
             ADMIN_BLOCK_HOME_LINE,
         )
         assertEquals("Для возобновления услуг звоните", ADMIN_BLOCK_CALL_LINE)
+        assertEquals("709709", ADMIN_BLOCK_PHONE_LABEL)
         assertEquals("+74912709709", ADMIN_BLOCK_PHONE)
         assertEquals("tel:+74912709709", adminBlockDialUri())
         assertEquals(0xFFD32F2F, ADMIN_BLOCK_BALANCE_RED)

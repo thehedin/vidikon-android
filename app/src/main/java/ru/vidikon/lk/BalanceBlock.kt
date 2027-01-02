@@ -107,6 +107,9 @@ internal const val ADMIN_BLOCK_CALL_LINE = "Для возобновления у
 
 internal const val ADMIN_BLOCK_PHONE = "+74912709709"
 
+/** Короткая подпись кнопки: полный номер на узком экране в кнопку не помещается. */
+internal const val ADMIN_BLOCK_PHONE_LABEL = "709709"
+
 internal fun adminBlockDialUri(phone: String = ADMIN_BLOCK_PHONE): String = "tel:$phone"
 
 internal fun isVoluntaryBlockedStatus(status: String?): Boolean {

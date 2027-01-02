@@ -133,6 +133,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -158,6 +159,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -3976,12 +3978,25 @@ fun BalanceContent(
                     onClick = { openDialer(context, ADMIN_BLOCK_PHONE) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Text(
-                        text = ADMIN_BLOCK_PHONE,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    // Ширина как у прежней подписи с полным номером; на кнопке только 709709.
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = ADMIN_BLOCK_PHONE,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .alpha(0f)
+                                .clearAndSetSemantics { },
+                        )
+                        Text(
+                            text = ADMIN_BLOCK_PHONE_LABEL,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
